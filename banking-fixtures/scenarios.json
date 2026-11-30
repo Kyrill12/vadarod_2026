@@ -1,0 +1,51 @@
+{
+  "cashflow_reserve": {
+    "company_id": "co_furniture",
+    "account_id": "acc_main",
+    "period_start": "2026-11-20",
+    "period_end": "2026-11-30",
+    "minimum_reserve_minor": 10000000,
+    "obligation_ids": ["obl_rent", "obl_supply", "obl_payroll"],
+    "receivable_id": "rec_client",
+    "optional_purchase": {
+      "counterparty_id": "cp_equipment",
+      "document_ref": "EQUIP-001",
+      "amount_minor": 25000000,
+      "earliest_date": "2026-11-20"
+    },
+    "projected_plans": [
+      {"id": "buy_today", "purchase_date": "2026-11-20", "minimum_balance_minor": 0, "ending_balance_minor": 30000000, "keeps_reserve": false},
+      {"id": "skip_purchase", "purchase_date": null, "minimum_balance_minor": 25000000, "ending_balance_minor": 55000000, "keeps_reserve": true},
+      {"id": "buy_after_receipt", "purchase_date": "2026-11-25", "minimum_balance_minor": 25000000, "ending_balance_minor": 30000000, "keeps_reserve": true}
+    ],
+    "expected_preferred_plan_id": "buy_after_receipt"
+  },
+  "late_receipt": {
+    "receivable_id": "rec_client",
+    "events": [
+      {"type": "receivable_overdue", "date": "2026-11-26"},
+      {"type": "receivable_booked", "date": "2026-11-27", "booked_at": "2026-11-27T07:15:00Z", "transaction_id": "txn_late_receipt", "bank_reference": "demo_bank_late_receipt", "amount_minor": 30000000}
+    ],
+    "expected": {
+      "available_after_obligations_before_receipt_minor": 25000000,
+      "purchase_allowed_before_receipt": false,
+      "balance_after_purchase_if_receipt_books_minor": 30000000
+    }
+  },
+  "duplicate_payment": {
+    "draft_order_id": "ord_wood_duplicate",
+    "matching_transaction_id": "txn_f18",
+    "same_amount_other_document_transaction_id": "txn_f16"
+  },
+  "payment_edge_cases": {
+    "partial_obligation_id": "obl_print_partial",
+    "outstanding_minor": 1750000,
+    "failed_order_id": "ord_print_failed",
+    "unfamiliar_counterparty_id": "cp_equipment",
+    "held_account_id": "acc_reserve",
+    "held_minor": 200000,
+    "available_after_hold_minor": 11950000,
+    "pending_incoming_account_id": "acc_print",
+    "available_without_pending_credit_minor": 3950000
+  }
+}
