@@ -3,12 +3,13 @@ import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { calendarEvents, monthDays, moveMonth } from '../calendar';
 import { dateLabel, monthTitle, signedMoney } from '../format';
+import RecurringSheet from '../RecurringSheet';
 import { Button, Card, Empty, Row, colors } from '../ui';
 
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-const labels = { due: 'К оплате', expected: 'Ожидается', booked: 'Проведено' };
+const labels = { due: 'К оплате', expected: 'Ожидается', booked: 'Проведено', planned: 'Запланировано' };
 
-export default function CalendarScreen({ data, onAsk }) {
+export default function CalendarScreen({ data, onAsk, recurringOpen, onRecurring, onPlanned }) {
     const today = data.company.business_date;
     const [day, setDay] = useState(today);
     const events = useMemo(() => calendarEvents(data), [data]);
@@ -17,6 +18,18 @@ export default function CalendarScreen({ data, onAsk }) {
 
     return (
         <>
+            <Pressable style={({ pressed }) => [styles.recurring, pressed && { opacity: 0.7 }]} onPress={() => onRecurring(true)} accessibilityRole="button">
+                <View style={styles.recurringIcon}><Feather name="repeat" size={18} color={colors.white} /></View>
+                <View style={{ flex: 1 }}>
+                    <Text style={styles.recurringTitle}>Регулярные платежи</Text>
+                    <Text style={styles.recurringText}>Найти в выписке и запланировать на следующий месяц</Text>
+                </View>
+                <Feather name="chevron-right" size={20} color={colors.muted} />
+            </Pressable>
+            {recurringOpen ? (
+                <RecurringSheet accountId={data.accountId} onClose={() => onRecurring(false)}
+                    onPlanned={(month) => { onPlanned(); setDay(`${month}-01`); }} />
+            ) : null}
             <Card>
                 <View style={styles.head}>
                     <Pressable onPress={() => setDay(moveMonth(day, -1))} hitSlop={10} accessibilityLabel="Предыдущий месяц">
@@ -59,9 +72,9 @@ export default function CalendarScreen({ data, onAsk }) {
             <Card title={`${dateLabel(day)}${day === today ? ' · дата демо' : ''}`}>
                 {selected.length ? selected.map((event, index) => (
                     <Row key={`${event.type}-${event.document}-${index}`}
-                        icon={event.type === 'due' ? 'file-text' : event.amount > 0 ? 'arrow-down-left' : 'arrow-up-right'}
+                        icon={event.type === 'due' ? 'file-text' : event.type === 'planned' ? 'repeat' : event.amount > 0 ? 'arrow-down-left' : 'arrow-up-right'}
                         iconColor={colors[event.type]} title={event.title}
-                        subtitle={`${event.overdue ? 'Просрочено' : labels[event.type]}${event.document ? ` · ${event.document}` : ''}`}
+                        subtitle={`${event.overdue ? 'Просрочено' : labels[event.type]}${event.document ? ` · ${event.document}` : ''}${event.type === 'planned' ? ' · по истории платежей' : ''}`}
                         subtitleColor={event.overdue ? colors.error : null}
                         amount={signedMoney(event.amount)} amountColor={event.amount > 0 ? colors.success : null}>
                         {event.type === 'due' ? <Button title="Оплатить" kind="secondary" small onPress={() => onAsk(`Оплати ${event.document}`)} /> : null}
@@ -73,6 +86,10 @@ export default function CalendarScreen({ data, onAsk }) {
 }
 
 const styles = StyleSheet.create({
+    recurring: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 14, borderRadius: 18, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
+    recurringIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.planned, alignItems: 'center', justifyContent: 'center' },
+    recurringTitle: { color: colors.ink, fontWeight: '700', fontSize: 15 },
+    recurringText: { color: colors.muted, fontSize: 13, marginTop: 2 },
     head: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 },
     month: { fontSize: 17, fontWeight: '700', color: colors.ink },
     grid: { flexDirection: 'row', flexWrap: 'wrap' },

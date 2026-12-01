@@ -41,6 +41,7 @@ function Main() {
     const [messages, setMessages] = useState([greeting]);
     const [pending, setPending] = useState(false);
     const [confirming, setConfirming] = useState(null);
+    const [recurringOpen, setRecurringOpen] = useState(false);
     const sending = useRef(false);
     const nextId = useRef(0);
     const requested = useRef(accountId);
@@ -134,7 +135,8 @@ function Main() {
         overview: () => <Overview data={data} account={account} onOpen={setTab} />,
         history: () => <History data={data} />,
         payments: () => <Payments data={data} onAsk={send} onOrderAction={orderAction} />,
-        calendar: () => <CalendarScreen data={data} onAsk={send} />,
+        calendar: () => <CalendarScreen data={data} onAsk={send} recurringOpen={recurringOpen}
+            onRecurring={setRecurringOpen} onPlanned={() => refresh(data.accountId)} />,
     };
 
     return (
@@ -173,7 +175,8 @@ function Main() {
                     </View>
                 ) : tab === 'assistant' ? (
                     <Assistant key={accountId} account={account} messages={messages}
-                        pending={pending || data.accountId !== accountId} onSend={send} onOrderAction={orderAction} />
+                        pending={pending || data.accountId !== accountId} onSend={send} onOrderAction={orderAction}
+                        onOpen={() => { setTab('calendar'); setRecurringOpen(true); }} />
                 ) : (
                     <ScrollView contentContainerStyle={styles.content}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}>

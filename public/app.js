@@ -41,7 +41,7 @@ const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', 
 const dateLabel = (date) => dates.format(new Date(`${date.slice(0, 10)}T00:00:00Z`));
 const months = new Intl.DateTimeFormat('ru-BY', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
-const eventLabels = { due: 'К оплате', expected: 'Ожидается', booked: 'Проведено' };
+const eventLabels = { due: 'К оплате', expected: 'Ожидается', booked: 'Проведено', planned: 'Запланировано' };
 const escape = (text) => String(text ?? '').replace(/[&<>"']/g, (character) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
 let dashboard;
 let accountId = 'acc_main';
@@ -102,7 +102,8 @@ function chatCard(card) {
         ${item.prompt ? `<button type="button" class="text-button" data-prompt="${escape(item.prompt)}">${escape(item.action ?? 'Выбрать')}</button>` : ''}</span></li>`).join('')}</ul>` : '';
     const notes = (card.notes ?? []).map((note) => `<p class="chat-note${tone(note.tone)}">${escape(note.text)}</p>`).join('');
     const choices = card.choices?.length ? `<div class="chat-choices">${card.choices.map((choice) =>
-        `<button type="button" class="text-button" data-prompt="${escape(choice.prompt)}">${escape(choice.label)}</button>`).join('')}</div>` : '';
+        choice.open ? `<a class="text-button" href="#calendar">${escape(choice.label)}</a>`
+            : `<button type="button" class="text-button" data-prompt="${escape(choice.prompt)}">${escape(choice.label)}</button>`).join('')}</div>` : '';
     return `<article class="chat-card">${card.title ? `<h3>${escape(card.title)}</h3>` : ''}${hero}${items}${rows}${notes}${choices}</article>`;
 }
 

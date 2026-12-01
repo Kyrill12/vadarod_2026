@@ -6,7 +6,7 @@ import { categories, dateLabel, formatMoney, orderStatuses, signedMoney } from '
 export const colors = {
     bg: '#f4f6f9', white: '#fff', ink: '#17243b', muted: '#586780', line: '#e1e7ee',
     green: '#c9f477', deep: '#131e33', success: '#136445', warning: '#81430c', warningBg: '#fff4e5',
-    error: '#b42318', due: '#d97706', expected: '#2563eb', booked: '#136445',
+    error: '#b42318', due: '#d97706', expected: '#2563eb', booked: '#136445', planned: '#6d4fd6',
 };
 
 export function Card({ title, action, onAction, children, style }) {

@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BankError, openBank } from './bank.mjs';
 import { createConfirmations } from './confirmations.mjs';
+import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
@@ -21,9 +22,11 @@ const allowedHost = (host) => localHosts.has(host) || (lan && lanHost.test(host 
 const mobileWebOrigins = new Set(['http://localhost:8081', 'http://127.0.0.1:8081']);
 const bank = openBank();
 // Bound phones live next to the bank database, so a fresh database also starts with no trusted devices.
-const confirmations = createConfirmations(process.env.FINPILOT_DB
-    ? join(dirname(resolve(process.env.FINPILOT_DB)), 'devices.json')
-    : fileURLToPath(new URL('../.local/devices.json', import.meta.url)));
+const localFile = (name) => process.env.FINPILOT_DB
+    ? join(dirname(resolve(process.env.FINPILOT_DB)), name)
+    : fileURLToPath(new URL(`../.local/${name}`, import.meta.url));
+const confirmations = createConfirmations(localFile('devices.json'));
+const plans = createPlanStore(localFile('planned.json'));
 const sendReminders = startPushReminders(bank);
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -101,7 +104,20 @@ const server = createServer(async (request, response) => {
             send(response, 200, { enabled: false });
         } else if (request.method === 'GET' && pathname === '/api/dashboard') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
-            send(response, 200, { ...data, summary: analyticsAgent.summary(data) });
+            send(response, 200, { ...data, summary: analyticsAgent.summary(data), planned: plannedFor(data, plans.list(data.accountId)) });
+        } else if (request.method === 'GET' && pathname === '/api/recurring') {
+            const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
+            send(response, 200, { ...findRecurring(data), planned: plannedFor(data, plans.list(data.accountId)) });
+        } else if (request.method === 'POST' && /^\/api\/recurring\/(plan|unplan)$/.test(pathname)) {
+            const { accountId, key, date, amountMinor } = await input(request) ?? {};
+            if (typeof accountId !== 'string') throw new BankError('Не указан счёт.');
+            const data = financeAgent.snapshot(bank, accountId);
+            // Only a payment the server itself found in the statement can be planned.
+            const suggestion = findRecurring(data).suggestions.find((entry) => entry.key === key);
+            if (!suggestion) throw new BankError('Такой регулярный платёж не найден в выписке.', 404);
+            const list = pathname.endsWith('/plan') ? plans.add(accountId, suggestion, { date, amountMinor })
+                : plans.remove(accountId, key, suggestion.month);
+            send(response, 200, { planned: plannedFor(data, list) });
         } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
             send(response, 200, await transcribe(request));
         } else if (request.method === 'POST' && pathname === '/api/chat') {

@@ -4,6 +4,7 @@ import { financeAgent, financeCards, signedMoney } from './finance-agent.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { riskAgent } from './risk-agent.mjs';
 import { paymentAgent } from './payment-agent.mjs';
+import { findRecurring, recurringCard, recurringText } from './recurring.mjs';
 
 export { analyticsAgent, financeAgent, paymentAgent };
 
@@ -25,6 +26,7 @@ function localIntent(message) {
         const amountMinor = amount ? Math.round(Number(`${amount[1].replace(/\s/g, '')}.${amount[2] ?? '0'}`) * (amount[3].startsWith('тыс') ? 100_000 : 100)) : null;
         return { action: 'payment', target, amountMinor };
     }
+    if (/регулярн|ежемесячн|повторяющ|подписк|каждый\s+месяц|платежный\s+календар/u.test(text)) return { action: 'recurring' };
     if (/свободн|(?:могу|можно|сможем)\s+(?:по)?тратить/u.test(text)) return { action: 'free' };
     if (/баланс|остаток|сколько денег/u.test(text)) return { action: 'balance' };
     if (/выписк|истори|операци/u.test(text)) return { action: 'history' };
@@ -42,7 +44,7 @@ async function modelIntent(message) {
     if (!apiKey) return null;
 
     const instructions = 'Classify a Russian banking question. Never infer a payment request. Use unknown for any payment, forecast, mixed, ambiguous or unrelated prompt.';
-    const actions = ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'unknown'];
+    const actions = ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'recurring', 'unknown'];
     const provider = aiaiKey ? 'AIAI.BY' : 'OpenAI';
     const endpoint = aiaiKey ? 'https://api.aiai.by/v1/chat/completions' : 'https://api.openai.com/v1/responses';
     const body = aiaiKey ? {
@@ -106,6 +108,10 @@ export const orchestratorAgent = {
         switch (intent?.action) {
             case 'balance': return { reply: financeAgent.balance(data), card: financeCards.balance(data) };
             case 'free': return { reply: financeAgent.free(data), card: financeCards.free(data) };
+            case 'recurring': {
+                const found = findRecurring(data);
+                return { reply: recurringText(found), card: recurringCard(found) };
+            }
             case 'receivables': return { reply: financeAgent.receivables(data), card: financeCards.receivables(data) };
             case 'history': return { reply: financeAgent.history(data), card: financeCards.history(data) };
             case 'bills': return { reply: financeAgent.bills(data), card: financeCards.bills(data) };
@@ -131,7 +137,8 @@ export const orchestratorAgent = {
                 card: { lead: 'Вот что я умею. Нажмите, чтобы спросить:', choices: [
                     { label: 'Баланс', prompt: 'Покажи баланс' }, { label: 'Свободные деньги', prompt: 'Сколько я могу потратить?' },
                     { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' }, { label: 'Кто нам должен', prompt: 'Кто нам должен?' },
-                    { label: 'Итоги месяца', prompt: 'Какие расходы за месяц?' }, { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
+                    { label: 'Итоги месяца', prompt: 'Какие расходы за месяц?' }, { label: 'Регулярные платежи', prompt: 'Какие регулярные расходы запланировать на следующий месяц?' },
+                    { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
                 ] } };
         }
     },

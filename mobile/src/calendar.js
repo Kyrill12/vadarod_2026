@@ -46,6 +46,9 @@ export function calendarEvents(data) {
             amount: receipt.amount_minor, document: receipt.document_ref,
             overdue: receipt.status === 'overdue' || receipt.expected_date < data.company.business_date });
     }
+    for (const entry of data.planned ?? []) {
+        add(entry.date, { type: 'planned', title: entry.title, amount: -entry.amount_minor, document: null });
+    }
     for (const transaction of data.transactions) {
         if (transaction.status !== 'booked') continue;
         add(transaction.booking_date, { type: 'booked', title: transaction.description,

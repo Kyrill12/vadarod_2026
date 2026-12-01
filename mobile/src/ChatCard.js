@@ -6,7 +6,7 @@ const badgeBackgrounds = { warning: '#fff1de', info: '#e8f0fb' };
 const heroBackgrounds = { positive: '#e6f5ec', negative: '#fdecea' };
 
 // Structured answer from the assistant; the server sends money already formatted.
-export default function ChatCard({ card, onPrompt }) {
+export default function ChatCard({ card, onPrompt, onOpen }) {
     const heroTone = card.hero?.tone;
     return (
         <View style={styles.card}>
@@ -46,7 +46,8 @@ export default function ChatCard({ card, onPrompt }) {
             {card.choices?.length ? (
                 <View style={styles.choices}>
                     {card.choices.map((choice) => (
-                        <Button key={choice.prompt} title={choice.label} kind="secondary" small onPress={() => onPrompt(choice.prompt)} />
+                        <Button key={choice.prompt ?? choice.open} title={choice.label} kind="secondary" small
+                            onPress={() => choice.open ? onOpen?.(choice.open) : onPrompt(choice.prompt)} />
                     ))}
                 </View>
             ) : null}

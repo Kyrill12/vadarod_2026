@@ -10,10 +10,11 @@ const prompts = [
     ['Свободные деньги', 'Сколько я могу потратить?'],
     ['Счета к оплате', 'Какие счета к оплате?'],
     ['Поступления', 'Какие поступления ожидаются?'],
+    ['Регулярные платежи', 'Какие регулярные расходы запланировать на следующий месяц?'],
     ['Оплатить аренду', 'Оплати RENT-11'],
 ];
 
-export default function Assistant({ account, messages, pending, onSend, onOrderAction }) {
+export default function Assistant({ account, messages, pending, onSend, onOrderAction, onOpen }) {
     const [text, setText] = useState('');
     const list = useRef(null);
 
@@ -34,7 +35,7 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                         <View style={[styles.bubble, message.sender === 'user' ? styles.user : styles.bot]}>
                             <Text style={message.sender === 'user' ? styles.userText : styles.botText}>{message.text}</Text>
                         </View>
-                        {message.card ? <ChatCard card={message.card} onPrompt={submit} /> : null}
+                        {message.card ? <ChatCard card={message.card} onPrompt={submit} onOpen={onOpen} /> : null}
                         {message.order ? <OrderCard order={message.order} onAction={onOrderAction} /> : null}
                     </View>
                 ))}

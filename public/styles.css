@@ -176,6 +176,8 @@ h2 { font-size: 1.15rem; letter-spacing: -.025em; }
 .calendar-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--booked); flex: none; }
 .calendar-dot.due { background: var(--due); }
 .calendar-dot.expected { background: var(--expected); }
+.calendar-dot.planned { background: #6d4fd6; }
+.calendar-event-icon.planned { background: #efeafd; color: #5a3fc0; }
 .calendar-legend { flex-wrap: wrap; gap: 4px 13px; padding-top: 12px; color: var(--muted); font-size: .84rem; }
 .calendar-date-hint { color: var(--muted); font-size: .84rem; }
 .calendar-event-icon.due { background: #fbefe1; color: #81430c; }
