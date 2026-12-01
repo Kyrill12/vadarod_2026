@@ -1,10 +1,14 @@
 import { requireOptionalNativeModule } from 'expo';
+import Constants, { ExecutionEnvironment } from 'expo-constants';
 import { Platform } from 'react-native';
 
 let ready;
 function prepare() {
     ready ??= (async () => {
-        if (!requireOptionalNativeModule('ExpoNotificationScheduler')) return null;
+        // The package entry point also loads its push modules. Some Expo Go builds lack those native dependencies.
+        if (Constants.executionEnvironment === ExecutionEnvironment.StoreClient ||
+            !requireOptionalNativeModule('ExpoApplication') ||
+            !requireOptionalNativeModule('ExpoNotificationScheduler')) return null;
         const notifications = await import('expo-notifications');
         notifications.setNotificationHandler({
             handleNotification: async () => ({ shouldShowBanner: true, shouldShowList: true, shouldPlaySound: false, shouldSetBadge: false }),
