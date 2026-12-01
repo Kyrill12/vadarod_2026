@@ -1,7 +1,7 @@
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
 import { dateText, financeAgent, financeCards, signedMoney } from './finance-agent.mjs';
-import { describeQuery, searchAgent, searchQuery } from './search-agent.mjs';
+import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agent.mjs';
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { paymentAgent } from './payment-agent.mjs';
@@ -208,10 +208,15 @@ function findTransactions(trace, data, query) {
     const params = new URLSearchParams({ status: 'booked' });
     if (query.counterparties.length) params.set('counterparty_id', query.counterparties.map(({ id }) => id).join(','));
     if (query.category) params.set('category', query.category);
-    if (query.month) {
+    if (query.day) {
+        params.set('from', query.day);
+        params.set('to', query.day);
+    } else if (query.month) {
         params.set('from', `${query.month}-01`);
         params.set('to', `${query.month}-31`);
     }
+    if (query.amountMinor) params.set('amount_minor', String(query.amountMinor));
+    if (query.documentRef) params.set('document_ref', query.documentRef);
     if (query.direction) params.set('direction', query.direction);
     return trace.call('GET', `/accounts/${data.accountId}/transactions?${params}`, 'поиск операций по фильтрам',
         (result) => `найдено ${result.count}`).items;
@@ -294,11 +299,14 @@ function forecast(data, trace) {
         : hoped.low.minor >= 0 ? `Хватит до ${dateText(end)}, но только если клиенты заплатят вовремя.`
             : `Не хватит: ${dateText(hoped.low.date)} возникнет разрыв ${formatMoney(-hoped.low.minor)}.`;
     trace.conclusion = verdict;
+    // Bills the bank holds are facts; the salary estimate is shown apart, so it never reads as a bill.
+    const billedMinor = out - (payroll?.amount_minor ?? 0);
     const reply = [
         verdict, 'Почему:',
         `• сейчас доступно ${formatMoney(available)};`,
-        `• до ${dateText(end)} обязательных списаний ${formatMoney(out)} (${outflows.length} шт.);`,
-        ...(payroll ? [`• в том числе зарплата ${formatMoney(payroll.amount_minor)} — это оценка по прошлой выплате, счёта на неё в банке нет;`] : []),
+        billedMinor ? `• до ${dateText(end)} обязательных платежей по счетам в банке ${formatMoney(billedMinor)} (${billed.length} шт.);`
+            : `• счетов к оплате до ${dateText(end)} в банке нет;`,
+        ...(payroll ? [`• зарплата ${formatMoney(payroll.amount_minor)} — не счёт из банка, а моя оценка по прошлой выплате (${dateText(payroll.date)}); если её не будет, останется больше;`] : []),
         `• ожидается поступлений ${formatMoney(inn)}${inflows.length ? ' — это допущение, деньги ещё не пришли' : ''};`,
         `• на ${dateText(end)} останется ${formatMoney(hoped.end)}, без поступлений — ${formatMoney(safe.end)};`,
         `• самый низкий остаток: ${formatMoney(hoped.low.minor)}${hoped.low.date ? ` (${dateText(hoped.low.date)})` : ''}, без поступлений — ${formatMoney(safe.low.minor)}.`,
@@ -307,7 +315,8 @@ function forecast(data, trace) {
     ];
     const card = { lead: verdict, title: `Прогноз до ${dateText(end)}`, rows: [
         { label: 'Доступно сейчас', value: formatMoney(available) },
-        { label: 'Обязательные платежи', value: `−${formatMoney(out)}`, tone: 'negative' },
+        { label: 'Обязательные платежи по счетам', value: billedMinor ? `−${formatMoney(billedMinor)}` : 'нет', tone: billedMinor ? 'negative' : null },
+        ...(payroll ? [{ label: 'Зарплата (оценка, счёта нет)', value: `−${formatMoney(payroll.amount_minor)}`, tone: 'warning' }] : []),
         { label: 'Ожидаемые поступления (допущение)', value: `+${formatMoney(inn)}`, tone: 'positive' },
         { label: 'Останется на конец периода', value: formatMoney(hoped.end), tone: hoped.end < 0 ? 'negative' : null },
         { label: 'Без поступлений', value: formatMoney(safe.end), tone: safe.end < 0 ? 'negative' : 'warning' },
@@ -344,12 +353,26 @@ function whatIf(data, amountMinor, trace) {
 function search(data, message, trace) {
     const query = searchQuery(data, message);
     trace.step(`Разобрал запрос: ${describeQuery(query)}.`);
-    if (!query.counterparties.length && !query.category && !query.month && !query.direction) {
-        trace.reason = 'в запросе нет ни контрагента, ни периода, ни типа операции, поэтому я не знаю, что именно искать.';
-        trace.pending = { kind: 'search' };
-        return { reply: 'Уточните, что искать: контрагента («Демо Снабжение»), категорию («аренда») или период («за октябрь»).' };
+    if (query.unknownName) {
+        trace.reason = `в запросе есть название «${query.unknownName}», но такого контрагента в выписке нет. Искать по всей выписке вместо него было бы подменой запроса.`;
+        trace.gaps.push(`Контрагента «${query.unknownName}» нет среди тех, с кем были операции по счёту.`);
+        trace.conclusion = 'операция не найдена, предложил варианты.';
+        return { reply: [`Контрагента «${query.unknownName}» в выписке нет, поэтому операций по нему не нашёл.`, 'Что можно сделать:',
+            ...searchAgent.alternatives(data, { ...query, unknownName: null }).map((tip) => `• ${tip};`),
+            '• проверьте название или ищите по дате, сумме или номеру документа.'].join('\n') };
     }
-    const found = findTransactions(trace, data, query);
+    if (!hasClues(query)) {
+        trace.reason = 'в запросе нет ни контрагента, ни даты, ни суммы, ни номера документа, поэтому я не знаю, что именно искать.';
+        trace.pending = { kind: 'search' };
+        return { reply: 'Уточните, что искать: контрагента («Демо Снабжение»), категорию («аренда»), период («за октябрь»), дату («5 ноября»), ' +
+            'сумму («95 000 BYN») или номер документа («RENT-10»).' };
+    }
+    const statement = findTransactions(trace, data, query);
+    // "Последний платёж" with nothing else means a payment to someone, not the bank's own fee.
+    const bare = !query.counterparties.length && !query.category && !query.day && !query.amountMinor && !query.documentRef;
+    const toSomeone = bare ? statement.filter(({ counterparty_id }) => counterparty_id) : statement;
+    if (toSomeone.length < statement.length && toSomeone.length) trace.step('Комиссии банка пропустил: в запросе платёж контрагенту.');
+    const found = toSomeone.length ? toSomeone : statement;
     if (!found.length) {
         trace.reason = 'поиск вернул пустой результат, поэтому я предложил изменить условия, а не ответил «ничего нет».';
         trace.gaps.push(`По условиям «${describeQuery(query)}» в выписке нет проведённых операций.`);
@@ -362,10 +385,19 @@ function search(data, message, trace) {
     const head = query.latestOnly ? `Последняя операция: ${searchAgent.line(found[0])}.` : `Найдено операций: ${found.length}${found.length > 5 ? ', показываю 5 последних' : ''}.`;
     trace.conclusion = head;
     const account = data.accounts.find(({ id }) => id === data.accountId);
+    // Ready-made follow-ups built from what was found: the same operation by its date, amount or document.
+    const [first] = shown;
+    const noun = first.amount_minor > 0 ? 'поступление' : 'платёж';
+    const card = searchAgent.card(shown, query.latestOnly ? 'Последняя операция' : 'Операции');
+    card.choices = [
+        !query.day && { label: 'По дате', prompt: `Найди ${noun} от ${dateText(first.booking_date)}` },
+        !query.amountMinor && { label: 'По сумме', prompt: `Найди ${noun} на ${formatMoney(Math.abs(first.amount_minor))}` },
+        !query.documentRef && first.document_ref && { label: 'По номеру документа', prompt: `Найди ${noun} ${first.document_ref}` },
+    ].filter(Boolean);
     return {
         reply: [head, ...(query.latestOnly ? [] : shown.map((entry) => `• ${searchAgent.line(entry)}`)),
             `Источник: выписка по счёту «${account.name}», проведённые операции; условия: ${describeQuery(query)}`].join('\n'),
-        card: searchAgent.card(shown, query.latestOnly ? 'Последняя операция' : 'Операции'),
+        card,
     };
 }
 
@@ -392,7 +424,8 @@ function preparePayment(api, data, draft, purpose, trace, audit) {
 function repeat(api, data, message, trace, audit) {
     const query = { ...searchQuery(data, message), direction: 'out', latestOnly: true };
     trace.step(`Ищу в выписке последнее списание: ${describeQuery(query)}.`);
-    const [last] = findTransactions(trace, data, query);
+    // An unknown payee name finds nothing rather than repeating some other payment.
+    const [last] = query.unknownName ? [] : findTransactions(trace, data, query);
     if (!last) {
         trace.reason = 'в выписке не нашлось списания, которое можно повторить, поэтому я предложил уточнить контрагента или период.';
         trace.conclusion = 'черновик не создан.';
@@ -438,7 +471,7 @@ const clarifications = {
 const menu = {
     lead: 'Вот что я умею. Нажмите, чтобы спросить:', choices: [
         { label: 'Баланс', prompt: 'Покажи баланс' }, { label: 'Хватит ли денег', prompt: 'Хватит ли денег до конца месяца?' },
-        { label: 'Найти платёж', prompt: 'Когда мы последний раз платили за аренду?' }, { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' },
+        { label: 'Найти платёж', prompt: 'Найди последний платёж' }, { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' },
         { label: 'Что если купить', prompt: 'Что если купить оборудование за 250 тысяч BYN?' },
         { label: 'Повторить платёж', prompt: 'Повтори последний платёж Демо Снабжение' }, { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
     ],

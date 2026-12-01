@@ -152,7 +152,12 @@ function Main() {
     // Demo clock: move the sandbox date and report the autopayments that ran.
     async function moveClock(days) {
         try {
-            const { date, done } = await post('/api/clock', { days });
+            const { date, done, arrived = [] } = await post('/api/clock', { days });
+            for (const entry of arrived.filter(({ accountId: owner }) => owner === data.accountId)) {
+                const text = `Поступили деньги: ${formatMoney(entry.amount_minor)} от ${entry.title}${entry.document_ref ? ` по ${entry.document_ref}` : ''}.`;
+                say('assistant', text);
+                notify('Деньги поступили на счёт', text);
+            }
             for (const entry of done.filter(({ accountId: owner }) => owner === data.accountId)) {
                 const text = entry.status === 'paid' ? `Автоплатёж проведён: ${entry.title}, ${formatMoney(entry.amount_minor)}.`
                     : `Автоплатёж не проведён: ${entry.title}. ${entry.result}`;
@@ -273,7 +278,7 @@ function Main() {
                 </View>
                 <Pressable style={[styles.assistantButton, tab === 'assistant' && styles.assistantActive]} onPress={() => setTab('assistant')}
                     accessibilityRole="tab" accessibilityLabel="Помощник" accessibilityState={{ selected: tab === 'assistant' }}>
-                    <Feather name="mic" size={24} color={colors.onLime} />
+                    <Feather name="message-circle" size={24} color={colors.onLime} />
                 </Pressable>
             </View>
             {confirming ? (

@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, constants } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { addDemoData } from './demo-data.mjs';
 import { migrateBank } from './migrate-bank.mjs';
 import { createPushStore } from './push-reminders.mjs';
 
@@ -27,6 +28,11 @@ export function openBank() {
     migrateBank(db);
 
     const company = db.prepare('SELECT * FROM companies WHERE id = ?').get('co_furniture');
+    addDemoData(db, company);
+    // The demo clock never goes back past the snapshot's own date.
+    const fixtureDb = new DatabaseSync(fixture, { readOnly: true });
+    const startDate = fixtureDb.prepare('SELECT business_date FROM companies WHERE id = ?').get(company.id).business_date;
+    fixtureDb.close();
     const accounts = db.prepare(`SELECT a.id, a.name, b.* FROM accounts a
         JOIN account_balances b ON b.account_id = a.id WHERE a.company_id = ? ORDER BY a.id`);
     const lookupAccount = db.prepare(`SELECT * FROM account_balances WHERE company_id = ? AND account_id = ?`);
@@ -66,6 +72,33 @@ export function openBank() {
         JOIN counterparties p ON p.id = o.counterparty_id WHERE o.company_id = ? AND o.id = ?`);
     const draftByBill = db.prepare(`SELECT id FROM payment_orders WHERE company_id = ? AND account_id = ?
         AND obligation_id = ? AND status = 'draft' AND amount_minor = ? LIMIT 1`);
+    const dueReceipts = db.prepare(`SELECT r.*, p.name AS counterparty_name FROM receivables r
+        JOIN counterparties p ON p.id = r.counterparty_id
+        WHERE r.company_id = ? AND r.status = 'expected' AND r.expected_date <= ? ORDER BY r.expected_date, r.id`);
+
+    // Expected client payments arrive in full on their date, as the demo assumes; each becomes a statement entry.
+    function settleReceipts() {
+        const arrived = dueReceipts.all(company.id, company.business_date);
+        if (!arrived.length) return [];
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            for (const receipt of arrived) {
+                const transactionId = `txn_${randomUUID()}`;
+                db.prepare(`INSERT INTO bank_transactions
+                  (id, company_id, account_id, counterparty_id, bank_reference, occurred_at, booked_at, booking_date,
+                   amount_minor, status, category, description, document_ref)
+                  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', 'sales', ?, ?)`).run(transactionId, company.id, receipt.account_id,
+                    receipt.counterparty_id, `demo_receipt_${receipt.id}`, `${receipt.expected_date}T09:00:00Z`, `${receipt.expected_date}T09:05:00Z`,
+                    receipt.expected_date, receipt.amount_minor, `Оплата по ${receipt.document_ref}`, receipt.document_ref);
+                db.prepare("UPDATE receivables SET status = 'received', booked_transaction_id = ? WHERE id = ?").run(transactionId, receipt.id);
+            }
+            db.exec('COMMIT');
+        } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+        return arrived;
+    }
 
     function account(id) {
         const result = lookupAccount.get(company.id, id);
@@ -165,15 +198,15 @@ export function openBank() {
             };
         },
         inspect, draftPayment, confirm,
-        // Demo clock: the sandbox lives on the company's business date, which only moves forward.
+        // Demo clock: the sandbox lives on the company's business date. Going back does not undo what already happened.
         setBusinessDate(date) {
             if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
                 throw new BankError('Некорректная дата.');
             }
-            if (date <= company.business_date) throw new BankError('Дату демо можно только перевести вперёд.');
+            if (date < startDate) throw new BankError(`Раньше ${startDate.split('-').reverse().join('.')} дату демо не перевести: с этого дня начинаются данные.`);
             db.prepare('UPDATE companies SET business_date = ? WHERE id = ?').run(date, company.id);
             company.business_date = date;
-            return company.business_date;
+            return { date: company.business_date, receipts: settleReceipts() };
         },
         cancel(id) {
             const updated = db.prepare("UPDATE payment_orders SET status = 'cancelled' WHERE company_id = ? AND id = ? AND status = 'draft'")

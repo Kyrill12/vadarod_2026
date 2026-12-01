@@ -49,7 +49,7 @@ export default function Overview({ data, account, onOpen, autopay, onApprove, on
                 <View>
                     <Text style={styles.heroLabel}>Доступно · {account.name}</Text>
                     <Text style={styles.balanceValue} adjustsFontSizeToFit numberOfLines={1}>{formatMoney(balance)}</Text>
-                    {account.held_minor ? <Text style={styles.heroLabel}>Удержано {formatMoney(account.held_minor)}</Text> : null}
+                    {account.held_minor ? <Text style={styles.heroLabel}>Заморожено {formatMoney(account.held_minor)} — банк удерживает до проведения</Text> : null}
                 </View>
                 <View style={styles.free}>
                     <View style={{ flex: 1 }}>

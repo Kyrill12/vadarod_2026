@@ -11,10 +11,12 @@ export function createBankApi(bank) {
     const list = (items) => ({ items, count: items.length });
 
     function transactions({ id }, query) {
-        const filters = Object.fromEntries(['counterparty_id', 'category', 'from', 'to', 'direction', 'status']
+        const filters = Object.fromEntries(['counterparty_id', 'category', 'from', 'to', 'direction', 'status', 'amount_minor', 'document_ref']
             .map((key) => [key, query.get(key) || null]));
         if (filters.from && !isDate(filters.from) || filters.to && !isDate(filters.to)) throw new BankError('Даты from и to задаются как ГГГГ-ММ-ДД.');
         if (filters.direction && !['in', 'out'].includes(filters.direction)) throw new BankError('direction принимает in или out.');
+        const amount = filters.amount_minor && Number(filters.amount_minor);
+        if (filters.amount_minor && (!Number.isSafeInteger(amount) || amount <= 0)) throw new BankError('amount_minor — положительное целое число копеек.');
         const counterparties = filters.counterparty_id?.split(',');
         const items = snapshot(id).transactions.filter((entry) => {
             const date = entry.booking_date ?? entry.occurred_at.slice(0, 10);
@@ -22,7 +24,10 @@ export function createBankApi(bank) {
                 && (!filters.category || entry.category === filters.category)
                 && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)
                 && (!filters.direction || (filters.direction === 'in' ? entry.amount_minor > 0 : entry.amount_minor < 0))
-                && (!filters.status || entry.status === filters.status);
+                && (!filters.status || entry.status === filters.status)
+                // The amount matches either way, a payment out or money in.
+                && (!amount || Math.abs(entry.amount_minor) === amount)
+                && (!filters.document_ref || (entry.document_ref ?? '').toUpperCase() === filters.document_ref.toUpperCase());
         });
         return { ...list(items), filters, source: 'bank_transactions' };
     }

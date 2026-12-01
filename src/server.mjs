@@ -137,11 +137,17 @@ const server = createServer(async (request, response) => {
             if (typeof accountId !== 'string' || typeof itemId !== 'string') throw new BankError('Не указан платёж.');
             send(response, 200, autopay.cancel(accountId, itemId));
         } else if (request.method === 'POST' && pathname === '/api/clock') {
-            // Demo clock: move the business date forward and run the autopayments that fall due.
+            // Demo clock: move the business date, credit the client payments that arrive and run the autopayments that fall due.
             const { days } = await input(request) ?? {};
-            if (!Number.isInteger(days) || days < 1 || days > 31) throw new BankError('Перевести дату можно на 1–31 день.');
-            const date = bank.setBusinessDate(addDays(bank.company.business_date, days));
-            send(response, 200, { date, done: autopay.runDue() });
+            if (!Number.isInteger(days) || days === 0 || Math.abs(days) > 31) throw new BankError('Перевести дату можно на 1–31 день вперёд или назад.');
+            const { date, receipts } = bank.setBusinessDate(addDays(bank.company.business_date, days));
+            for (const receipt of receipts) {
+                audit.log({ type: 'receipt_booked', account_id: receipt.account_id, counterparty: receipt.counterparty_name,
+                    document_ref: receipt.document_ref, amount_minor: receipt.amount_minor, date: receipt.expected_date });
+            }
+            const arrived = receipts.map(({ account_id, counterparty_name, document_ref, amount_minor }) =>
+                ({ accountId: account_id, title: counterparty_name, document_ref, amount_minor }));
+            send(response, 200, { date, done: autopay.runDue(), arrived });
         } else if (request.method === 'GET' && pathname === '/api/recurring') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, { ...findRecurring(data), planned: plannedFor(data, plans.list(data.accountId)) });

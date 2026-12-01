@@ -20,7 +20,8 @@ export function DemoClock({ today, onClock }) {
         <View style={styles.clock}>
             <Feather name="calendar" size={16} color={colors.muted} />
             <Text style={styles.clockText}>Дата демо: <Text style={styles.clockDate}>{dateLabel(today)}</Text></Text>
-            <Button title="+1 день" kind="secondary" small onPress={() => onClock(1)} />
+            <Button title="−1" kind="secondary" small onPress={() => onClock(-1)} />
+            <Button title="+1" kind="secondary" small onPress={() => onClock(1)} />
             <Button title="+7" kind="secondary" small onPress={() => onClock(7)} />
         </View>
     );

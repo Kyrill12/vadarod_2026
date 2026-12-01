@@ -9,7 +9,7 @@
 | GET | `/profile` | Профиль клиента и банковская дата (`business_date`). |
 | GET | `/accounts` | Счета с остатками. |
 | GET | `/accounts/{id}/balance` | Учтённый, удержанный и доступный остаток. |
-| GET | `/accounts/{id}/transactions` | Выписка. Фильтры: `counterparty_id` (через запятую), `category`, `from`, `to` (ГГГГ-ММ-ДД), `direction` (`in`/`out`), `status` (`booked`/`pending`/`cancelled`). |
+| GET | `/accounts/{id}/transactions` | Выписка. Фильтры: `counterparty_id` (через запятую), `category`, `from`, `to` (ГГГГ-ММ-ДД), `direction` (`in`/`out`), `status` (`booked`/`pending`/`cancelled`), `amount_minor` (сумма в копейках, без знака), `document_ref` (номер документа, без учёта регистра). |
 | GET | `/accounts/{id}/obligations` | Счета к оплате и их оплаченная часть. |
 | GET | `/accounts/{id}/receivables` | Ожидаемые и просроченные поступления. |
 | GET | `/accounts/{id}/payments` | Платёжные поручения. |
