@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, constants } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { makeNumber, normalizeNumber, otherBank, ownBank } from './account-numbers.mjs';
 import { addDemoData } from './demo-data.mjs';
 import { formatMoney } from '../public/money.js';
 import { migrateBank } from './migrate-bank.mjs';
@@ -30,12 +31,19 @@ export function openBank() {
 
     const company = db.prepare('SELECT * FROM companies WHERE id = ?').get('co_furniture');
     addDemoData(db, company);
+    // Every account and counterparty gets a number once; rows added later get theirs when they are created.
+    for (const { id } of db.prepare('SELECT id FROM accounts WHERE number IS NULL').all()) {
+        db.prepare('UPDATE accounts SET number = ? WHERE id = ?').run(makeNumber(ownBank, id), id);
+    }
+    for (const { id } of db.prepare("SELECT id FROM counterparties WHERE account_number IS NULL AND kind <> 'own'").all()) {
+        db.prepare('UPDATE counterparties SET account_number = ? WHERE id = ?').run(makeNumber(otherBank, id), id);
+    }
     // The demo clock never goes back past the snapshot's own date.
     const fixtureDb = new DatabaseSync(fixture, { readOnly: true });
     const startDate = fixtureDb.prepare('SELECT business_date FROM companies WHERE id = ?').get(company.id).business_date;
     fixtureDb.close();
-    const accounts = db.prepare(`SELECT a.id, a.name, b.* FROM accounts a
-        JOIN account_balances b ON b.account_id = a.id WHERE a.company_id = ? ORDER BY a.id`);
+    const accounts = db.prepare(`SELECT a.id, a.name, a.number, a.opening_date, b.* FROM accounts a
+        JOIN account_balances b ON b.account_id = a.id WHERE a.company_id = ? ORDER BY a.opening_date, a.id`);
     const lookupAccount = db.prepare(`SELECT * FROM account_balances WHERE company_id = ? AND account_id = ?`);
     const transactions = db.prepare(`SELECT t.*, p.name AS counterparty_name FROM bank_transactions t
         LEFT JOIN counterparties p ON p.id = t.counterparty_id
@@ -57,7 +65,7 @@ export function openBank() {
         FROM receivables r JOIN counterparties p ON p.id = r.counterparty_id
         WHERE r.company_id = ? AND r.status IN ('expected', 'overdue')
         ORDER BY date, event_id`);
-    const payees = db.prepare(`SELECT id, name, kind FROM counterparties
+    const payees = db.prepare(`SELECT id, name, kind, account_number FROM counterparties
         WHERE company_id = ? AND bank_details_ref IS NOT NULL ORDER BY name`);
     const orders = db.prepare(`SELECT o.*, p.name AS counterparty_name FROM payment_orders o
         JOIN counterparties p ON p.id = o.counterparty_id
@@ -69,8 +77,17 @@ export function openBank() {
     const knownPayee = db.prepare(`SELECT id FROM bank_transactions WHERE account_id = ? AND counterparty_id = ?
         AND amount_minor < 0 AND status = 'booked' LIMIT 1`);
     const billById = db.prepare(`SELECT * FROM obligations WHERE company_id = ? AND account_id = ? AND id = ?`);
-    const orderById = db.prepare(`SELECT o.*, p.name AS counterparty_name FROM payment_orders o
-        JOIN counterparties p ON p.id = o.counterparty_id WHERE o.company_id = ? AND o.id = ?`);
+    const orderById = db.prepare(`SELECT o.*, p.name AS counterparty_name, p.kind AS counterparty_kind, p.bank_details_ref
+        FROM payment_orders o JOIN counterparties p ON p.id = o.counterparty_id WHERE o.company_id = ? AND o.id = ?`);
+    const accountRow = db.prepare('SELECT * FROM accounts WHERE company_id = ? AND id = ?');
+    const accountByNumber = db.prepare('SELECT * FROM accounts WHERE company_id = ? AND number = ?');
+    const payeeByNumber = db.prepare('SELECT * FROM counterparties WHERE company_id = ? AND account_number = ?');
+    const transactionById = db.prepare(`SELECT t.*, p.name AS counterparty_name, p.kind AS counterparty_kind,
+        p.account_number AS counterparty_number FROM bank_transactions t LEFT JOIN counterparties p ON p.id = t.counterparty_id
+        WHERE t.company_id = ? AND t.account_id = ? AND t.id = ?`);
+    const orderByTransaction = db.prepare(`SELECT * FROM payment_orders WHERE company_id = ?
+        AND (booked_transaction_id = ? OR 'demo_' || id || '_in' = ?) LIMIT 1`);
+    const receiptByTransaction = db.prepare('SELECT * FROM receivables WHERE company_id = ? AND booked_transaction_id = ?');
     const draftByBill = db.prepare(`SELECT id FROM payment_orders WHERE company_id = ? AND account_id = ?
         AND obligation_id = ? AND status = 'draft' AND amount_minor = ? LIMIT 1`);
     const dueReceipts = db.prepare(`SELECT r.*, p.name AS counterparty_name FROM receivables r
@@ -101,6 +118,20 @@ export function openBank() {
         return arrived;
     }
 
+    // A transfer between the company's own accounts goes to a payee that stands for the other account.
+    function ownPayee(accountId) {
+        const target = accountRow.get(company.id, accountId);
+        if (!target) throw new BankError('Счёт не найден.', 404);
+        const id = `cp_own_${accountId}`;
+        db.prepare(`INSERT OR IGNORE INTO counterparties (id, company_id, name, kind, bank_details_ref, account_number)
+            VALUES (?, ?, ?, 'own', ?, ?)`).run(id, company.id, `Свой счёт «${target.name}»`, `own:${accountId}`, target.number);
+        return id;
+    }
+
+    function ownTarget(counterpartyId) {
+        return counterpartyId.startsWith('cp_own_') ? counterpartyId.slice('cp_own_'.length) : null;
+    }
+
     function account(id) {
         const result = lookupAccount.get(company.id, id);
         if (!result) throw new BankError('Счёт не найден.', 404);
@@ -122,6 +153,8 @@ export function openBank() {
             return { blocked: true, warnings: ['В выписке уже есть списание по этому документу.'] };
         }
         if (draft.amount_minor > balance) return { blocked: true, warnings: ['Недостаточно доступных средств.'] };
+        if (ownTarget(draft.counterparty_id) === draft.account_id) return { blocked: true, warnings: ['Нельзя перевести деньги на тот же счёт.'] };
+        if (ownTarget(draft.counterparty_id)) return { blocked: false, warnings };
         if (!knownPayee.get(draft.account_id, draft.counterparty_id)) warnings.push('Первый платёж этому получателю с выбранного счёта.');
         if (amountMatch.get(draft.account_id, draft.counterparty_id, -draft.amount_minor)) {
             warnings.push('В выписке есть платёж этому получателю на ту же сумму. Проверьте назначение.');
@@ -184,13 +217,23 @@ export function openBank() {
             const transactionId = `txn_${randomUUID()}`;
             const at = new Date().toISOString();
             const bill = order.obligation_id && billById.get(company.id, order.account_id, order.obligation_id);
-            db.prepare(`INSERT INTO bank_transactions
+            const target = ownTarget(order.counterparty_id);
+            // A payment to a number the user entered is a transfer; one from the chat without a bill stays with suppliers, as before.
+            const category = bill?.category ?? (target || order.bank_details_ref?.startsWith('user:') ? 'transfer' : 'supplies');
+            const insert = db.prepare(`INSERT INTO bank_transactions
               (id, company_id, account_id, counterparty_id, bank_reference, occurred_at, booked_at, booking_date,
                amount_minor, status, category, description, document_ref)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?, ?)`).run(transactionId, company.id, order.account_id,
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'booked', ?, ?, ?)`);
+            insert.run(transactionId, company.id, order.account_id,
                 order.counterparty_id, `demo_${order.id}`, at, at, company.business_date, -order.amount_minor,
-                bill?.category ?? 'supplies', order.document_ref ? `Оплата ${order.document_ref}` : `Перевод · ${order.counterparty_name}`,
+                category, target ? `Перевод на ${order.counterparty_name.replace('Свой счёт', 'свой счёт')}`
+                    : order.document_ref ? `Оплата ${order.document_ref}` : `Перевод · ${order.counterparty_name}`,
                 order.document_ref);
+            if (target) {
+                const source = accountRow.get(company.id, order.account_id);
+                insert.run(`txn_${randomUUID()}`, company.id, target, ownPayee(order.account_id), `demo_${order.id}_in`, at, at,
+                    company.business_date, order.amount_minor, 'transfer', `Перевод со своего счёта «${source.name}»`, order.document_ref);
+            }
             if (bill) {
                 const settled = bill.settled_minor + order.amount_minor;
                 db.prepare('UPDATE obligations SET settled_minor = ?, status = ? WHERE id = ?')
@@ -219,6 +262,65 @@ export function openBank() {
             };
         },
         inspect, draftPayment, draftPayments, confirm,
+        // A new BYN current account; the sandbox lets the demo start it with some money.
+        openAccount({ name, opening_balance_minor = 0 }) {
+            const title = typeof name === 'string' ? name.trim() : '';
+            if (!title || title.length > 60) throw new BankError('Назовите счёт: до 60 символов.');
+            if (!Number.isSafeInteger(opening_balance_minor) || opening_balance_minor < 0) throw new BankError('Начальный остаток не может быть отрицательным.');
+            if (accounts.all(company.id).some((entry) => entry.name.toLowerCase() === title.toLowerCase())) throw new BankError('Счёт с таким названием уже есть.', 409);
+            const id = `acc_${randomUUID().slice(0, 8)}`;
+            db.prepare(`INSERT INTO accounts (id, company_id, name, currency, opening_date, opening_balance_minor, number)
+                VALUES (?, ?, ?, 'BYN', ?, ?, ?)`).run(id, company.id, title, company.business_date, opening_balance_minor, makeNumber(ownBank, id));
+            return accounts.all(company.id).find((entry) => entry.id === id);
+        },
+        // Finds the payee behind an account number: one of the company's own accounts, a known payee or a new one the user names.
+        payee({ account_number, name }) {
+            const number = normalizeNumber(account_number);
+            if (!number) throw new BankError('Проверьте номер счёта: BY, 2 цифры, код банка и ещё 20 знаков. Контрольные цифры не сходятся.');
+            const own = accountByNumber.get(company.id, number);
+            const id = own ? ownPayee(own.id) : payeeByNumber.get(company.id, number)?.id;
+            if (id) return payees.all(company.id).find((entry) => entry.id === id);
+            const title = typeof name === 'string' ? name.trim() : '';
+            if (!title || title.length > 80) throw new BankError('Этот номер счёта ещё не встречался: укажите название получателя.');
+            const created = `cp_user_${randomUUID().slice(0, 8)}`;
+            db.prepare(`INSERT INTO counterparties (id, company_id, name, kind, bank_details_ref, account_number)
+                VALUES (?, ?, ?, 'supplier', ?, ?)`).run(created, company.id, title, `user:${number}`, number);
+            return payees.all(company.id).find((entry) => entry.id === created);
+        },
+        // A bill the user adds by hand: it shows among the payments due and can be paid like any other.
+        addBill(accountId, { counterparty_id, amount_minor, due_date, document_ref, category }) {
+            account(accountId);
+            if (!payees.all(company.id).some(({ id }) => id === counterparty_id)) throw new BankError('Получатель не найден.', 404);
+            if (ownTarget(counterparty_id)) throw new BankError('Для перевода между своими счетами счёт к оплате не нужен: используйте перевод.');
+            if (!Number.isSafeInteger(amount_minor) || amount_minor <= 0) throw new BankError('Укажите положительную сумму.');
+            if (typeof due_date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(due_date) || Number.isNaN(Date.parse(`${due_date}T00:00:00Z`))) {
+                throw new BankError('Укажите срок оплаты.');
+            }
+            if (due_date < company.business_date) throw new BankError('Срок оплаты не может быть в прошлом.');
+            if (!['rent', 'payroll', 'supplies', 'logistics', 'tax'].includes(category)) throw new BankError('Выберите категорию платежа.');
+            const reference = typeof document_ref === 'string' && document_ref.trim()
+                ? document_ref.trim().toUpperCase().slice(0, 40) : `USR-${randomUUID().slice(0, 6).toUpperCase()}`;
+            const id = `ob_user_${randomUUID().slice(0, 8)}`;
+            try {
+                db.prepare(`INSERT INTO obligations (id, company_id, account_id, counterparty_id, document_ref, category, amount_minor,
+                    settled_minor, created_date, due_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 'open')`)
+                    .run(id, company.id, accountId, counterparty_id, reference, category, amount_minor, company.business_date, due_date);
+            } catch (error) {
+                if (/UNIQUE/.test(error.message)) throw new BankError(`У этого получателя уже есть счёт ${reference}.`, 409);
+                throw error;
+            }
+            return bills.all(company.id, accountId).find((bill) => bill.id === id);
+        },
+        // One statement entry with everything known about it: both accounts, the order behind it, the bill or receipt it settled.
+        transaction(accountId, id) {
+            const own = accountRow.get(company.id, accountId);
+            const entry = own && transactionById.get(company.id, accountId, id);
+            if (!entry) throw new BankError('Операция не найдена.', 404);
+            const order = orderByTransaction.get(company.id, id, entry.bank_reference) ?? null;
+            const bill = order?.obligation_id ? db.prepare('SELECT * FROM obligations WHERE id = ?').get(order.obligation_id) : null;
+            const receipt = receiptByTransaction.get(company.id, id) ?? null;
+            return { ...entry, account: { id: own.id, name: own.name, number: own.number }, order, bill, receipt };
+        },
         // Demo clock: the sandbox lives on the company's business date. Going back does not undo what already happened.
         setBusinessDate(date) {
             if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {

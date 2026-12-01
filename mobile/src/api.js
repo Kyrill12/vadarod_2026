@@ -62,6 +62,12 @@ export async function api(path, options) {
     }
 }
 
+// A full address for a link the phone opens itself, such as a report download.
+export async function apiUrl(path) {
+    if (!baseUrl) await resolveBase('/api/plan');
+    return `${baseUrl}${path}`;
+}
+
 export const post = (path, body) => api(path, {
     method: 'POST',
     headers: body ? { 'Content-Type': 'application/json' } : undefined,

@@ -8,7 +8,7 @@ const total = (entries) => entries.reduce((sum, entry) => sum + entry.amount_min
 const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
 export const dateText = (date) => dates.format(new Date(`${date.slice(0, 10)}T00:00:00Z`));
 export const signedMoney = (minor) => `${minor > 0 ? '+' : '−'}${formatMoney(Math.abs(minor))}`;
-const categories = { sales: 'Продажи', rent: 'Аренда', payroll: 'Зарплата', supplies: 'Поставщики', logistics: 'Логистика', equipment: 'Оборудование', tax: 'Налоги', fee: 'Комиссия', interest: 'Проценты' };
+const categories = { sales: 'Продажи', rent: 'Аренда', payroll: 'Зарплата', supplies: 'Поставщики', logistics: 'Логистика', equipment: 'Оборудование', tax: 'Налоги', fee: 'Комиссия', interest: 'Проценты', transfer: 'Переводы' };
 
 function monthEnd(date) {
     const end = new Date(`${date.slice(0, 7)}-01T00:00:00Z`);

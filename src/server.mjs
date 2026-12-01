@@ -13,6 +13,8 @@ import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
 import { transcribe, voiceKey } from './voice.mjs';
+import { createPlans } from './plans.mjs';
+import { statementReport } from './report.mjs';
 
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
@@ -22,7 +24,8 @@ const localHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 const lanHost = new RegExp(`^\\d{1,3}(?:\\.\\d{1,3}){3}:${port}$`);
 const allowedHost = (host) => localHosts.has(host) || (lan && lanHost.test(host ?? ''));
 // Expo's web preview serves the mobile app from its own dev server on this computer.
-const mobileWebOrigins = new Set(['http://localhost:8081', 'http://127.0.0.1:8081']);
+// Port 8081, or the next free one up to 8089 when 8081 is taken.
+const mobileWebOrigin = /^http:\/\/(?:localhost|127\.0\.0\.1):808[1-9]$/;
 const bank = openBank();
 // Bound phones live next to the bank database, so a fresh database also starts with no trusted devices.
 const localFile = (name) => process.env.FINPILOT_DB
@@ -31,6 +34,7 @@ const localFile = (name) => process.env.FINPILOT_DB
 const confirmations = createConfirmations(localFile('devices.json'));
 const plans = createPlanStore(localFile('planned.json'));
 const audit = createAudit(localFile('audit.jsonl'));
+const tariffs = createPlans(localFile('plan.json'), bank);
 const bankApi = createBankApi(bank);
 const orderFacts = (order) => ({ order_id: order.id, account_id: order.account_id, counterparty: order.counterparty_name,
     document_ref: order.document_ref, amount_minor: order.amount_minor });
@@ -85,7 +89,7 @@ async function input(request) {
 const server = createServer(async (request, response) => {
     try {
         const { host, origin } = request.headers;
-        const mobileWeb = mobileWebOrigins.has(origin);
+        const mobileWeb = mobileWebOrigin.test(origin ?? '');
         if (mobileWeb) response.setHeader('Access-Control-Allow-Origin', origin);
         response.setHeader('Vary', 'Origin');
         if (!allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
@@ -123,7 +127,7 @@ const server = createServer(async (request, response) => {
         } else if (request.method === 'GET' && pathname === '/api/dashboard') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, { ...data, orders: withSchedule(data), summary: analyticsAgent.summary(data),
-                planned: plannedFor(data, plans.list(data.accountId)) });
+                planned: plannedFor(data, plans.list(data.accountId)), tariff: tariffs.status() });
         } else if (request.method === 'GET' && pathname === '/api/autopay') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, autopay.list(data, plans.list(data.accountId)));
@@ -131,6 +135,7 @@ const server = createServer(async (request, response) => {
             const { accountId, itemId } = await input(request) ?? {};
             if (typeof accountId !== 'string' || typeof itemId !== 'string') throw new BankError('Не указан платёж.');
             const data = financeAgent.snapshot(bank, accountId);
+            tariffs.checkAutopay(autopay.approvedCount(itemId));
             send(response, 200, autopay.prepare(data, plans.list(accountId), itemId));
         } else if (request.method === 'POST' && pathname === '/api/autopay/cancel') {
             const { accountId, itemId } = await input(request) ?? {};
@@ -165,13 +170,69 @@ const server = createServer(async (request, response) => {
             voiceKey();
             send(response, 200, { enabled: true });
         } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
-            send(response, 200, await transcribe(request));
+            send(response, 200, await transcribe(request, { check: tariffs.checkVoice, spend: tariffs.spendVoice }));
         } else if (request.method === 'POST' && pathname === '/api/chat') {
             const { message, accountId } = await input(request) ?? {};
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
-            send(response, 200, await orchestratorAgent.answer(bankApi.client, accountId, message.trim(), audit));
+            // Every message to the assistant counts against the plan's weekly allowance.
+            const spent = tariffs.spend();
+            if (!spent.allowed) {
+                audit.log({ type: 'plan_limit', account_id: accountId, plan: spent.plan.id, limit: spent.plan.weekly_requests, result: 'refused' });
+                send(response, 200, { ...tariffs.limitReply(spent), tariff: tariffs.status() });
+                return;
+            }
+            const answer = await orchestratorAgent.answer(bankApi.client, accountId, message.trim(), audit, tariffs.plan());
+            send(response, 200, { ...answer, tariff: tariffs.status() });
+        } else if (request.method === 'GET' && pathname === '/api/report') {
+            // Statement export, a Pro and Max feature: CSV that Excel opens as is.
+            tariffs.checkReports();
+            const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
+            const { csv, filename } = statementReport(data, analyticsAgent.summary(data));
+            audit.log({ type: 'report_exported', account_id: data.accountId, rows: data.transactions.length });
+            response.writeHead(200, { ...headers, 'Content-Type': 'text/csv; charset=utf-8',
+                'Content-Disposition': `attachment; filename="${filename}"` });
+            response.end(csv);
+        } else if (request.method === 'GET' && pathname === '/api/plan') {
+            send(response, 200, tariffs.status());
+        } else if (request.method === 'POST' && pathname === '/api/plan') {
+            const { plan } = await input(request) ?? {};
+            const before = tariffs.status().plan.id;
+            const result = tariffs.choose(plan);
+            audit.log({ type: 'plan_changed', actor: 'user', from: before, to: result.plan.id });
+            send(response, 200, result);
+        } else if (request.method === 'POST' && pathname === '/api/accounts') {
+            const { name, openingBalanceMinor } = await input(request) ?? {};
+            tariffs.checkNewAccount();
+            const account = bankApi.client.post('/accounts', { name, opening_balance_minor: openingBalanceMinor ?? 0 });
+            audit.log({ type: 'account_opened', actor: 'user', account_id: account.id, name: account.name, number: account.number,
+                opening_balance_minor: account.opening_balance_minor ?? openingBalanceMinor ?? 0 });
+            send(response, 201, account);
+        } else if (request.method === 'POST' && pathname === '/api/transfers') {
+            // A transfer by account number becomes an ordinary draft: the money moves only after an SMS code or a signature.
+            const { accountId, number, name, amountMinor, documentRef } = await input(request) ?? {};
+            if (typeof accountId !== 'string') throw new BankError('Не указан счёт списания.');
+            const payee = bankApi.client.post('/counterparties', { account_number: number, name });
+            const order = bankApi.client.post('/payments', { account_id: accountId, counterparty_id: payee.id, amount_minor: amountMinor,
+                document_ref: typeof documentRef === 'string' && documentRef.trim() ? documentRef.trim().slice(0, 40) : null });
+            audit.log({ type: 'draft_created', channel: 'transfer', ...orderFacts(order), to_number: payee.account_number, warnings: order.warnings });
+            send(response, 201, order);
+        } else if (request.method === 'POST' && pathname === '/api/bills') {
+            const { accountId, counterpartyId, number, name, amountMinor, dueDate, documentRef, category } = await input(request) ?? {};
+            if (typeof accountId !== 'string') throw new BankError('Не указан счёт.');
+            const payeeId = counterpartyId ?? bankApi.client.post('/counterparties', { account_number: number, name }).id;
+            const bill = bankApi.client.post(`/accounts/${encodeURIComponent(accountId)}/obligations`, { counterparty_id: payeeId,
+                amount_minor: amountMinor, due_date: dueDate, document_ref: documentRef, category });
+            audit.log({ type: 'bill_added', actor: 'user', account_id: accountId, bill_id: bill.id, counterparty: bill.counterparty_name,
+                document_ref: bill.document_ref, amount_minor: bill.amount_minor, due_date: bill.due_date });
+            send(response, 201, bill);
+        } else if (request.method === 'GET' && /^\/api\/transactions\/[\w-]+$/.test(pathname)) {
+            const accountId = url.searchParams.get('account') || 'acc_main';
+            const entry = bankApi.client.get(`/accounts/${encodeURIComponent(accountId)}/transactions/${pathname.split('/')[3]}`);
+            // How the client confirmed the payment, from the audit trail.
+            const confirmed = entry.order && audit.list(2000).find((event) => event.type === 'payment_confirmed' && event.order_id === entry.order.id);
+            send(response, 200, { ...entry, confirmation: confirmed ? { method: confirmed.method, at: confirmed.at } : null });
         } else if (request.method === 'GET' && pathname === '/api/audit') {
             send(response, 200, { entries: audit.list(Math.min(Number(url.searchParams.get('limit')) || 50, 500)) });
         } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/cancel$/i.test(pathname)) {
@@ -200,6 +261,7 @@ const server = createServer(async (request, response) => {
                 if (action === 'approve') {
                     // An autopayment is approved now, with the same SMS code or signature, for its date.
                     if (!executeOn || typeof body.itemId !== 'string') throw new BankError('Не указан платёж и дата исполнения.');
+                    tariffs.checkAutopay(autopay.approvedCount(body.itemId));
                     confirmations.check(order, body, executeOn);
                 } else {
                     // Money moves only with an SMS code or a signature from a bound device.

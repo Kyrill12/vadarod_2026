@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, post } from './src/api';
+import { api, apiUrl, post } from './src/api';
+import { BillSheet, NewAccountSheet, TransferSheet } from './src/AccountForms';
 import ConfirmSheet from './src/ConfirmSheet';
 import { dateLabel, formatMoney } from './src/format';
 import { notify } from './src/notifications';
@@ -11,7 +12,9 @@ import Assistant from './src/screens/Assistant';
 import CalendarScreen from './src/screens/CalendarScreen';
 import History from './src/screens/History';
 import Overview from './src/screens/Overview';
+import PlansSheet from './src/PlansSheet';
 import Payments from './src/screens/Payments';
+import TransactionSheet from './src/TransactionSheet';
 import { Backdrop, ThemeProvider, themed, useColors, useThemeToggle } from './src/theme';
 import { Button } from './src/ui';
 
@@ -49,6 +52,14 @@ function Main() {
     const [confirming, setConfirming] = useState(null);
     const [recurringOpen, setRecurringOpen] = useState(false);
     const [autopay, setAutopay] = useState(null);
+    // The open form: 'account', 'transfer', 'bill', 'plans' or a statement entry to show.
+    const [sheet, setSheet] = useState(null);
+    // Why the plans screen was opened, when a plan limit stopped an action.
+    const [planReason, setPlanReason] = useState(null);
+    const openPlans = (reason = null) => {
+        setPlanReason(reason);
+        setSheet('plans');
+    };
     const sending = useRef(false);
     const nextId = useRef(0);
     const requested = useRef(accountId);
@@ -99,7 +110,8 @@ function Main() {
         say('user', message);
         const waiting = say('assistant', 'Готовлю ответ…');
         try {
-            const { reply, order, card, lead, results } = await post('/api/chat', { message, accountId: data.accountId });
+            const { reply, order, card, lead, results, tariff } = await post('/api/chat', { message, accountId: data.accountId });
+            if (tariff) setData((current) => current && { ...current, tariff });
             if (results?.length) {
                 const answers = results.map((result, index) => ({
                     id: `${waiting}-${index}`, sender: 'assistant', text: result.card?.lead ?? result.reply,
@@ -151,6 +163,7 @@ function Main() {
             setConfirming({ order, executeOn, itemId: item.id });
         } catch (problem) {
             say('assistant', problem.message);
+            if (problem.code === 'PLAN_LIMIT') openPlans(problem.message);
         }
     }
 
@@ -210,6 +223,44 @@ function Main() {
         say('assistant', `Выбран счёт «${account.name}».`);
     }
 
+    async function accountOpened(created) {
+        setSheet(null);
+        say('assistant', `Открыт счёт «${created.name}», номер ${created.number}.`);
+        if (created.id === accountId) await refresh(created.id);
+        else setAccountId(created.id);
+    }
+
+    // The transfer is a draft like any other: the same sheet confirms it with an SMS code or a signature.
+    async function transferDrafted(order) {
+        setSheet(null);
+        await refresh(data.accountId);
+        setConfirming({ order });
+    }
+
+    async function billAdded(bill) {
+        setSheet(null);
+        say('assistant', `Добавлен платёж: ${bill.counterparty_name}, ${formatMoney(bill.amount_minor)} до ${dateLabel(bill.due_date)}. Он в «Счетах к оплате» и в календаре.`);
+        await refresh(data.accountId);
+    }
+
+    // The statement as CSV: the phone's browser downloads it, and Excel or Numbers open it.
+    async function exportReport() {
+        if (!data.tariff?.plan.reports) return openPlans('Выгрузка выписки в Excel доступна на тарифах Pro и Max.');
+        try {
+            const url = await apiUrl(`/api/report?account=${encodeURIComponent(data.accountId)}`);
+            if (Platform.OS === 'web') globalThis.open(url, '_blank');
+            else await Linking.openURL(url);
+        } catch (problem) {
+            setError(problem.message);
+        }
+    }
+
+    function planChanged(tariff) {
+        setSheet(null);
+        setData((current) => current && { ...current, tariff });
+        say('assistant', `Тариф ${tariff.plan.name}: ${tariff.limit} запросов в неделю, счетов до ${tariff.accounts.limit}. На этой неделе осталось ${tariff.remaining}.`);
+    }
+
     async function pullToRefresh() {
         setRefreshing(true);
         await refresh(accountId);
@@ -218,10 +269,10 @@ function Main() {
 
     const account = data?.accounts.find(({ id }) => id === data.accountId);
     const screens = {
-        overview: () => <Overview data={data} account={account} onOpen={setTab} autopay={autopay}
+        overview: () => <Overview data={data} account={account} onOpen={setTab} onOperation={setSheet} onSheet={setSheet} autopay={autopay}
             onApprove={approveAutopay} onCancelAutopay={cancelAutopay} onClock={moveClock} />,
-        history: () => <History data={data} />,
-        payments: () => <Payments data={data} onAsk={send} onOrderAction={orderAction} />,
+        history: () => <History data={data} onOpen={setSheet} onReport={exportReport} />,
+        payments: () => <Payments data={data} onAsk={send} onOrderAction={orderAction} onSheet={setSheet} />,
         calendar: () => <CalendarScreen data={data} onAsk={send} recurringOpen={recurringOpen}
             onRecurring={setRecurringOpen} onPlanned={() => refresh(data.accountId)} />,
     };
@@ -236,7 +287,11 @@ function Main() {
                     <Text style={styles.brandName}>ФинПилот</Text>
                 </View>
                 <View style={styles.headerActions}>
-                    <View style={styles.sandbox}><View style={styles.sandboxDot} /><Text style={styles.sandboxText}>Песочница</Text></View>
+                    <Pressable style={({ pressed }) => [styles.sandbox, pressed && { opacity: 0.6 }]} onPress={() => data?.tariff && openPlans()}
+                        accessibilityRole="button" accessibilityLabel="Тариф">
+                        <View style={styles.sandboxDot} />
+                        <Text style={styles.sandboxText}>{data?.tariff ? data.tariff.plan.name : 'Песочница'}</Text>
+                    </Pressable>
                     <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={theme.toggle}
                         accessibilityRole="button" accessibilityLabel={theme.scheme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}>
                         <Feather name={theme.scheme === 'dark' ? 'sun' : 'moon'} size={18} color={colors.ink} />
@@ -244,7 +299,7 @@ function Main() {
                 </View>
             </View>
             {data ? (
-                <View style={styles.accounts}>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.accountsBar} contentContainerStyle={styles.accounts}>
                     {data.accounts.map((entry) => (
                         <Pressable key={entry.id} onPress={() => chooseAccount(entry.id)} accessibilityRole="button"
                             accessibilityState={{ selected: entry.id === accountId }}
@@ -252,7 +307,12 @@ function Main() {
                             <Text style={[styles.accountText, entry.id === accountId && styles.accountTextActive]}>{entry.name}</Text>
                         </Pressable>
                     ))}
-                </View>
+                    <Pressable onPress={() => setSheet('account')} accessibilityRole="button" accessibilityLabel="Открыть новый счёт"
+                        style={[styles.accountChip, styles.accountAdd]}>
+                        <Feather name="plus" size={16} color={colors.ink} />
+                        <Text style={styles.accountText}>Счёт</Text>
+                    </Pressable>
+                </ScrollView>
             ) : null}
 
             <KeyboardAvoidingView style={styles.body} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -266,9 +326,13 @@ function Main() {
                         ) : <ActivityIndicator size="large" color={colors.ink} />}
                     </View>
                 ) : tab === 'assistant' ? (
-                    <Assistant key={accountId} account={account} messages={messages}
+                    <Assistant key={accountId} account={account} messages={messages} tariff={data.tariff}
                         pending={pending || data.accountId !== accountId} onSend={send} onOrderAction={orderAction}
-                        onOpen={() => { setTab('calendar'); setRecurringOpen(true); }} />
+                        onOpen={(target) => {
+                            if (target === 'plans') return openPlans();
+                            setTab('calendar');
+                            setRecurringOpen(true);
+                        }} onPlans={() => openPlans()} />
                 ) : (
                     <ScrollView contentContainerStyle={styles.content}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}>
@@ -296,6 +360,13 @@ function Main() {
                     <Feather name="message-circle" size={24} color={colors.onLime} />
                 </Pressable>
             </View>
+            {data && sheet === 'account' ? <NewAccountSheet onClose={() => setSheet(null)} onDone={accountOpened} onPlans={() => openPlans()} /> : null}
+            {data?.tariff && sheet === 'plans' ? <PlansSheet tariff={data.tariff} reason={planReason} onClose={() => setSheet(null)} onChanged={planChanged} /> : null}
+            {data && account && sheet === 'transfer' ? (
+                <TransferSheet data={data} account={account} onClose={() => setSheet(null)} onDraft={transferDrafted} />
+            ) : null}
+            {data && account && sheet === 'bill' ? <BillSheet data={data} account={account} onClose={() => setSheet(null)} onDone={billAdded} /> : null}
+            {data && sheet?.id ? <TransactionSheet entry={sheet} accountId={data.accountId} onClose={() => setSheet(null)} /> : null}
             {confirming ? (
                 <ConfirmSheet order={confirming.order} accountId={confirming.order.account_id} executeOn={confirming.executeOn}
                     itemId={confirming.itemId} onClose={() => setConfirming(null)} onDone={confirmed} />
@@ -315,11 +386,13 @@ const useStyles = themed((colors) => ({
     sandboxText: { fontSize: 12, color: colors.ink, fontWeight: '600' },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     themeButton: { ...glassPill(colors), width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
-    accounts: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, paddingBottom: 10 },
+    accountsBar: { flexGrow: 0, flexShrink: 0, marginBottom: 10 },
+    accounts: { flexDirection: 'row', paddingHorizontal: 16, gap: 8 },
     accountChip: { ...glassPill(colors), paddingHorizontal: 16, minHeight: 40, justifyContent: 'center' },
     accountChipActive: { backgroundColor: colors.chipActive, borderColor: colors.chipActive },
     accountText: { color: colors.ink, fontWeight: '600', fontSize: 14 },
     accountTextActive: { color: colors.onChipActive },
+    accountAdd: { flexDirection: 'row', alignItems: 'center', gap: 4, borderStyle: 'dashed' },
     body: { flex: 1 },
     content: { padding: 16, paddingBottom: 24 },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },

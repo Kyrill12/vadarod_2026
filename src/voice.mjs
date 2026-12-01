@@ -46,9 +46,25 @@ async function recordingFile(request) {
     return file;
 }
 
-export async function transcribe(request) {
+// Length of an M4A recording from its movie header (mvhd); null if the header is missing.
+export function audioSeconds(bytes) {
+    const at = bytes.indexOf('mvhd');
+    if (at < 0 || at + 24 > bytes.length) return null;
+    const version = bytes[at + 4];
+    if (version === 1 && at + 36 > bytes.length) return null;
+    const timescale = version === 1 ? bytes.readUInt32BE(at + 24) : bytes.readUInt32BE(at + 16);
+    const duration = version === 1 ? Number(bytes.readBigUInt64BE(at + 28)) : bytes.readUInt32BE(at + 20);
+    return timescale ? duration / timescale : null;
+}
+
+// The plan's voice allowance is checked before the recording leaves the server and counted after it is recognised.
+export async function transcribe(request, allowance) {
     const apiKey = voiceKey();
+    allowance?.check();
     const file = await recordingFile(request);
+    const bytes = Buffer.from(await file.arrayBuffer());
+    // Without a header the length is estimated from the size: the app records AAC at 128 kbit/s (HIGH_QUALITY preset).
+    const seconds = audioSeconds(bytes) ?? bytes.length / 16000;
     const body = new FormData();
     body.append('file', file, 'command.m4a');
     body.append('model', 'gpt-4o-mini-transcribe');
@@ -71,5 +87,6 @@ export async function transcribe(request) {
             : 'Сервер ФинПилота не получил ответ от AIAI.BY.', 502);
     }
     if (!message || message.length > 800) throw new BankError('Не удалось разобрать короткую голосовую команду.');
-    return { message };
+    allowance?.spend(seconds);
+    return { message, seconds: Math.round(seconds) };
 }

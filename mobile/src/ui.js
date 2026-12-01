@@ -69,15 +69,22 @@ export function Row({ icon, iconColor, title, subtitle, subtitleColor, amount, a
     );
 }
 
-export function TransactionRow({ entry }) {
+export function TransactionRow({ entry, onPress }) {
     const colors = useColors();
     const incoming = entry.amount_minor > 0;
-    return (
+    const row = (
         <Row icon={incoming ? 'arrow-down-left' : 'arrow-up-right'} iconColor={incoming ? colors.success : null}
             title={entry.description}
             subtitle={`${categories[entry.category] ?? entry.category} · ${dateLabel(entry.booking_date ?? entry.occurred_at)}`}
             amount={signedMoney(entry.amount_minor)} amountColor={incoming && entry.status === 'booked' ? colors.success : null}
             note={{ pending: 'В обработке', cancelled: 'Отменена' }[entry.status]} />
+    );
+    if (!onPress) return row;
+    return (
+        <Pressable onPress={() => onPress(entry)} accessibilityRole="button" accessibilityHint="Открыть подробности операции"
+            style={({ pressed }) => pressed && { opacity: 0.6 }}>
+            {row}
+        </Pressable>
     );
 }
 

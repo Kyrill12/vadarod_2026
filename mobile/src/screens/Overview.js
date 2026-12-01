@@ -1,8 +1,9 @@
-import { Text, View } from 'react-native';
+import Feather from '@expo/vector-icons/Feather';
+import { Pressable, Text, View } from 'react-native';
 import Svg, { Circle } from 'react-native-svg';
 import { monthEnd } from '../calendar';
-import { dateLabel, formatMoney, unpaid } from '../format';
-import { themed, useColors } from '../theme';
+import { accountNumber, dateLabel, formatMoney, unpaid } from '../format';
+import { glass, themed, useColors } from '../theme';
 import { Card, Empty, TransactionRow } from '../ui';
 import UpcomingPayments, { DemoClock } from '../UpcomingPayments';
 
@@ -35,7 +36,7 @@ function FreeRing({ share }) {
     );
 }
 
-export default function Overview({ data, account, onOpen, autopay, onApprove, onCancelAutopay, onClock }) {
+export default function Overview({ data, account, onOpen, onOperation, onSheet, autopay, onApprove, onCancelAutopay, onClock }) {
     const styles = useStyles();
     const colors = useColors();
     const funds = freeFunds(data, account);
@@ -48,6 +49,7 @@ export default function Overview({ data, account, onOpen, autopay, onApprove, on
             <View style={styles.hero}>
                 <View>
                     <Text style={styles.heroLabel}>Доступно · {account.name}</Text>
+                    <Text style={styles.heroNumber} selectable>{accountNumber(account.number)}</Text>
                     <Text style={styles.balanceValue} adjustsFontSizeToFit numberOfLines={1}>{formatMoney(balance)}</Text>
                     {account.held_minor ? <Text style={styles.heroLabel}>Заморожено {formatMoney(account.held_minor)} — банк удерживает до проведения</Text> : null}
                 </View>
@@ -68,6 +70,12 @@ export default function Overview({ data, account, onOpen, autopay, onApprove, on
                 </View>
             </View>
 
+            <View style={styles.actions}>
+                <ActionButton icon="send" title="Перевести" onPress={() => onSheet('transfer')} />
+                <ActionButton icon="file-plus" title="Добавить платёж" onPress={() => onSheet('bill')} />
+                <ActionButton icon="plus-circle" title="Новый счёт" onPress={() => onSheet('account')} />
+            </View>
+
             {autopay ? <UpcomingPayments autopay={autopay} onApprove={onApprove} onCancel={onCancelAutopay} /> : null}
 
             <Card title="За месяц">
@@ -78,10 +86,21 @@ export default function Overview({ data, account, onOpen, autopay, onApprove, on
 
             <Card title="Последние операции" action="Вся история" onAction={() => onOpen('history')}>
                 {data.transactions.length
-                    ? data.transactions.slice(0, 5).map((entry) => <TransactionRow key={entry.id} entry={entry} />)
+                    ? data.transactions.slice(0, 5).map((entry) => <TransactionRow key={entry.id} entry={entry} onPress={onOperation} />)
                     : <Empty>На этом счёте пока нет операций.</Empty>}
             </Card>
         </>
+    );
+}
+
+function ActionButton({ icon, title, onPress }) {
+    const styles = useStyles();
+    const colors = useColors();
+    return (
+        <Pressable onPress={onPress} accessibilityRole="button" style={({ pressed }) => [styles.action, pressed && { opacity: 0.6 }]}>
+            <Feather name={icon} size={20} color={colors.ink} />
+            <Text style={styles.actionText} numberOfLines={2}>{title}</Text>
+        </Pressable>
     );
 }
 
@@ -99,6 +118,10 @@ const useStyles = themed((colors) => ({
     hero: { gap: 14, padding: 22, borderRadius: 32, marginBottom: 14, backgroundColor: colors.hero, borderWidth: 1, borderColor: colors.heroBorder,
         shadowColor: colors.shadow, shadowOpacity: 0.28, shadowRadius: 24, shadowOffset: { width: 0, height: 14 }, elevation: 6 },
     heroLabel: { color: colors.heroMuted, fontSize: 13, fontWeight: '600' },
+    heroNumber: { color: colors.heroMuted, fontSize: 12, marginTop: 2, letterSpacing: 0.3 },
+    actions: { flexDirection: 'row', gap: 10, marginBottom: 14 },
+    action: { ...glass(colors, 20), flex: 1, alignItems: 'center', gap: 6, paddingVertical: 12, paddingHorizontal: 6 },
+    actionText: { color: colors.ink, fontSize: 12, fontWeight: '700', textAlign: 'center' },
     balanceValue: { color: colors.heroInk, fontSize: 38, fontWeight: '800', marginTop: 2, letterSpacing: -1.4 },
     free: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 20,
         backgroundColor: colors.heroInset, borderWidth: 1, borderColor: colors.heroInsetBorder },

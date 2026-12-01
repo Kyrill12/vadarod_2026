@@ -7,13 +7,17 @@
 | Метод | Путь | Что делает |
 | --- | --- | --- |
 | GET | `/profile` | Профиль клиента и банковская дата (`business_date`). |
-| GET | `/accounts` | Счета с остатками. |
+| GET | `/accounts` | Счета с номерами (`number`, формат IBAN BY) и остатками. |
+| POST | `/accounts` | Открыть счёт. Тело: `name`, необязательно `opening_balance_minor` (стартовый остаток песочницы). Номер присваивает банк. Ответ 201. |
 | GET | `/accounts/{id}/balance` | Учтённый, удержанный и доступный остаток. |
 | GET | `/accounts/{id}/transactions` | Выписка. Фильтры: `counterparty_id` (через запятую), `category`, `from`, `to` (ГГГГ-ММ-ДД), `direction` (`in`/`out`), `status` (`booked`/`pending`/`cancelled`), `amount_minor` (сумма в копейках, без знака), `document_ref` (номер документа, без учёта регистра). |
+| GET | `/accounts/{id}/transactions/{transaction_id}` | Одна операция: контрагент и номер его счёта, ваш счёт, поручение, оплаченный счёт или ожидаемое поступление. |
+| POST | `/accounts/{id}/obligations` | Добавить счёт к оплате. Тело: `counterparty_id`, `amount_minor`, `due_date`, `category` (`rent`, `payroll`, `supplies`, `logistics`, `tax`), необязательно `document_ref`. Ответ 201. |
 | GET | `/accounts/{id}/obligations` | Счета к оплате и их оплаченная часть. |
 | GET | `/accounts/{id}/receivables` | Ожидаемые и просроченные поступления. |
 | GET | `/accounts/{id}/payments` | Платёжные поручения. |
-| GET | `/counterparties` | Справочник получателей с платёжными реквизитами. |
+| GET | `/counterparties` | Справочник получателей с платёжными реквизитами и номерами счетов (`account_number`). |
+| POST | `/counterparties` | Найти получателя по номеру счёта. Тело: `account_number`, `name`. Номер своего счёта даёт получателя вида «Свой счёт …»: платёж ему зачисляется на этот счёт. Неизвестный номер сохраняется как новый получатель, для этого нужно `name`. Номер проверяется по контрольным цифрам IBAN. |
 | POST | `/payments/check` | Проверка рисков черновика без побочных эффектов: дубль, первый платёж получателю, нехватка средств. |
 | POST | `/payments` | Создать черновик. Тело: `account_id`, `counterparty_id`, `amount_minor`, необязательно `obligation_id`, `document_ref`, `purpose`. Ответ 201. |
 | POST | `/payments/batch` | Создать до восьми черновиков на одном счёте после проверки общей суммы. Тело содержит `account_id` и массив `payments` с полями обычного черновика. Ответ 201 с черновиками, общей суммой и остатком после оплаты. |

@@ -30,7 +30,9 @@ function planItem(title, plan) {
     };
 }
 
-export function purchaseScenario(data, text, trace, defaultReserveMinor = 0) {
+// level follows the plan: 1 compares buying today with not buying at the default reserve; 2 adds the user's own reserve
+// and buying after the expected receipt; 3 adds the check against receipts arriving late.
+export function purchaseScenario(data, text, trace, defaultReserveMinor = 0, level = 3) {
     const example = { label: 'Попробовать пример', prompt: purchaseExample };
     const explain = (reply) => ({ reply, card: { choices: [example] } });
     if (otherCurrency.test(text)) return explain('Прогноз по счёту доступен в белорусских рублях (BYN).');
@@ -40,7 +42,8 @@ export function purchaseScenario(data, text, trace, defaultReserveMinor = 0) {
 
     const parts = text.split(/(?<![а-я])(?:резерв(?:а|ом|е)?|подушк[ауи]|неснижаем[а-я]*\s+остат[а-я]*)(?![а-я])/u);
     const purchaseMinor = readAmount(parts[0]);
-    const reserveMinor = parts.length === 2 ? readAmount(parts[1], { reserve: true }) : defaultReserveMinor;
+    const ownReserve = parts.length === 2 && level >= 2;
+    const reserveMinor = ownReserve ? readAmount(parts[1], { reserve: true }) : defaultReserveMinor;
     const expense = parts[0].match(/(?<![а-я])(?:куп(?:лю|им|ить|ит|ят)|покупк[а-я]*|(?:по)?трат[а-я]*|(?:по)?трачу|запла[чт][а-я]*|опла[чт][а-я]*)(?![а-я])/u);
     if (!expense || /(?:^|\s)не\s*$/u.test(parts[0].slice(0, expense.index)) ||
         purchaseMinor === null || purchaseMinor === 0 || reserveMinor === null || parts.length > 2 ||
@@ -53,7 +56,7 @@ export function purchaseScenario(data, text, trace, defaultReserveMinor = 0) {
     trace.step(`Сравнил варианты покупки на ${formatMoney(purchaseMinor)} и сценарий задержки поступлений.`);
     trace.facts.push(`Доступно на ${dateText(today.startDate)}: ${formatMoney(today.openingBalanceMinor)}.`,
         ...skip.events.map((event) => `${event.type === 'receipt' ? 'Поступление' : 'Обязательство'} ${event.documentRef ?? event.id}: ${formatMoney(event.amountMinor)} · ${dateText(event.date)}.`));
-    trace.assumptions.push(parts.length === 2 ? `Резерв из запроса: ${formatMoney(reserveMinor)}.` : `Резерв по умолчанию: ${formatMoney(reserveMinor)}.`);
+    trace.assumptions.push(ownReserve ? `Резерв из запроса: ${formatMoney(reserveMinor)}.` : `Резерв по умолчанию: ${formatMoney(reserveMinor)}.`);
     if (skip.events.some(({ type }) => type === 'receipt')) trace.assumptions.push('Ожидаемые поступления придут в срок и полной суммой.');
     trace.gaps.push('Расходы без выставленного счёта в банке не учтены.');
     const risk = today.cashGapDate ? `При покупке сегодня ${dateText(today.cashGapDate)} может возникнуть кассовый разрыв до ${formatMoney(today.cashGapMinor)}.`
@@ -63,6 +66,8 @@ export function purchaseScenario(data, text, trace, defaultReserveMinor = 0) {
     let recommendation = 'Даже без покупки прогноз показывает риск нехватки денег или снижения остатка ниже резерва.';
     if (preferredPlan === 'buy_today') {
         recommendation = `Даже без ожидаемых поступлений минимальный остаток составит ${formatMoney(todayWithoutReceipts.minimumBalanceMinor)}.`;
+    } else if (preferredPlan === 'buy_after_receipt' && level < 2) {
+        recommendation = 'Покупать сегодня рискованно: лучше подождать поступлений.';
     } else if (preferredPlan === 'buy_after_receipt') {
         recommendation = `Лучше дождаться фактического зачисления. По графику покупка укладывается в бюджет с ${dateText(afterReceipt.purchaseDate)}.`;
     } else if (preferredPlan === 'skip_purchase') {
@@ -76,16 +81,16 @@ export function purchaseScenario(data, text, trace, defaultReserveMinor = 0) {
             title: `Минимальный остаток до ${dateText(today.endDate)}`,
             items: [
                 planItem('Купить сегодня', today),
-                ...(afterReceipt ? [planItem(`Купить после поступления · ${dateText(afterReceipt.purchaseDate)}`, afterReceipt)] : []),
+                ...(afterReceipt && level >= 2 ? [planItem(`Купить после поступления · ${dateText(afterReceipt.purchaseDate)}`, afterReceipt)] : []),
                 planItem('Без покупки', skip),
             ],
             rows: [
                 { label: 'Сумма покупки', value: formatMoney(purchaseMinor) },
-                { label: 'Резерв', value: formatMoney(reserveMinor) },
-                { label: 'Купить сегодня, если поступления задержатся', value: formatMoney(todayWithoutReceipts.minimumBalanceMinor),
-                    tone: todayWithoutReceipts.cashGapDate ? 'negative' : todayWithoutReceipts.reserveBreachDate ? 'warning' : 'positive' },
+                { label: ownReserve ? 'Резерв' : 'Резерв (по умолчанию)', value: formatMoney(reserveMinor) },
+                ...(level >= 3 ? [{ label: 'Купить сегодня, если поступления задержатся', value: formatMoney(todayWithoutReceipts.minimumBalanceMinor),
+                    tone: todayWithoutReceipts.cashGapDate ? 'negative' : todayWithoutReceipts.reserveBreachDate ? 'warning' : 'positive' }] : []),
             ],
-            notes: withoutReceipts.reserveBreachDate ? [{
+            notes: level >= 3 && withoutReceipts.reserveBreachDate ? [{
                 tone: 'warning',
                 text: `При задержке поступлений уже ${dateText(withoutReceipts.reserveBreachDate)} остаток может опуститься ниже порога даже без покупки. Минимум — ${formatMoney(withoutReceipts.minimumBalanceMinor)}.`,
             }] : [],

@@ -181,6 +181,11 @@ export function createAutopay(file, bank) {
             save();
             return entry;
         },
+        // Autopayments approved on all accounts and still waiting for their date; the plan limits how many there can be.
+        approvedCount(exceptId = null) {
+            return Object.values(store).reduce((count, { entries }) =>
+                count + entries.filter(({ id, status }) => status === 'approved' && id !== exceptId).length, 0);
+        },
         // Orders waiting for their date: shown as scheduled and not payable by hand meanwhile.
         scheduledOrders(accountId) {
             return new Map(account(accountId).entries.filter(({ status }) => status === 'approved').map((entry) => [entry.order_id, entry.date]));
