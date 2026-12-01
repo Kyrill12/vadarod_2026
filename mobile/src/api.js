@@ -2,11 +2,12 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 const PORT = 4173;
+const configuredBase = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/$/, '');
 
 // The simulator shares the Mac's localhost; a real phone reaches the server by the computer's address,
 // which Expo already knows because the phone loaded the app from it.
 function candidates() {
-    if (process.env.EXPO_PUBLIC_API_URL) return [process.env.EXPO_PUBLIC_API_URL.replace(/\/$/, '')];
+    if (configuredBase) return [configuredBase];
     if (Platform.OS === 'web') return [`http://${globalThis.location?.hostname || 'localhost'}:${PORT}`];
     const host = Constants.expoConfig?.hostUri?.split(':')[0];
     return [`http://localhost:${PORT}`, ...(host && host !== 'localhost' ? [`http://${host}:${PORT}`] : [])];
@@ -35,7 +36,8 @@ async function resolveBase(path) {
             const result = await request(`${url}${path}`, undefined, 3000);
             baseUrl = url;
             return result;
-        } catch {
+        } catch (error) {
+            if (configuredBase && error.status) throw error;
             // Try the next address.
         }
     }
@@ -43,15 +45,19 @@ async function resolveBase(path) {
 }
 
 export async function api(path, options) {
+    const voiceUpload = path === '/api/voice/transcribe';
+    const timeout = voiceUpload ? 25000 : 15000;
     if (!baseUrl) {
         if (options?.method && options.method !== 'GET') await resolveBase('/api/dashboard');
         else return resolveBase(path);
     }
     try {
-        return await request(`${baseUrl}${path}`, options, 15000);
+        return await request(`${baseUrl}${path}`, options, timeout);
     } catch (error) {
         if (error.status) throw error;
         baseUrl = undefined;
+        if (error.name === 'AbortError') throw new Error('Сервер ФинПилота не ответил вовремя. Попробуйте ещё раз.');
+        if (voiceUpload) throw new Error('Запись не удалось отправить на сервер ФинПилота. Попробуйте ещё раз.');
         throw new Error('Нет связи с сервером ФинПилота. Проверьте, что он запущен.');
     }
 }

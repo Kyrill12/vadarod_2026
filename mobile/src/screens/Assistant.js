@@ -1,9 +1,20 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useRef, useState } from 'react';
+import { requireOptionalNativeModule } from 'expo';
+import { lazy, Suspense, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import ChatCard from '../ChatCard';
 import { OrderCard, colors } from '../ui';
-import VoiceCommand from '../VoiceCommand';
+
+function VoiceUnavailable() {
+    return <Text style={styles.note}>В этой сборке модуль голосового ввода недоступен.</Text>;
+}
+
+const VoiceCommand = lazy(async () => {
+    if (!['ExpoAudio', 'ExpoSpeech', 'FileSystem'].every(requireOptionalNativeModule)) {
+        return { default: VoiceUnavailable };
+    }
+    return import('../VoiceCommand').catch(() => ({ default: VoiceUnavailable }));
+});
 
 const prompts = [
     ['Баланс', 'Покажи баланс'],
@@ -49,7 +60,9 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                     </Pressable>
                 ))}
             </ScrollView>
-            {Platform.OS !== 'web' ? <VoiceCommand key={account.id} disabled={pending} onSend={onSend} /> : null}
+            {Platform.OS !== 'web' ? (
+                <Suspense fallback={null}><VoiceCommand key={account.id} disabled={pending} onSend={onSend} /></Suspense>
+            ) : null}
             <View style={styles.composer}>
                 <TextInput style={styles.input} value={text} onChangeText={setText} placeholder="Напишите сообщение…"
                     placeholderTextColor={colors.muted} maxLength={800} returnKeyType="send" onSubmitEditing={() => submit()}

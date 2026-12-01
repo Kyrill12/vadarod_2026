@@ -10,7 +10,7 @@ import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
-import { transcribe } from './voice.mjs';
+import { transcribe, voiceKey } from './voice.mjs';
 
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
@@ -85,6 +85,9 @@ const server = createServer(async (request, response) => {
         if (!allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
         const url = new URL(request.url, `http://${host}`);
         const { pathname } = url;
+        if (pathname === '/api/voice/status' || pathname === '/api/voice/transcribe') {
+            response.once('finish', () => console.log(`[Voice] ${request.method} ${pathname}: HTTP ${response.statusCode}`));
+        }
         if (request.method === 'OPTIONS' && mobileWeb) {
             response.writeHead(204, { ...headers, 'Access-Control-Allow-Methods': 'GET, POST',
                 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' });
@@ -146,6 +149,9 @@ const server = createServer(async (request, response) => {
             const list = pathname.endsWith('/plan') ? plans.add(accountId, suggestion, { date, amountMinor })
                 : plans.remove(accountId, key, suggestion.month);
             send(response, 200, { planned: plannedFor(data, list) });
+        } else if (request.method === 'GET' && pathname === '/api/voice/status') {
+            voiceKey();
+            send(response, 200, { enabled: true });
         } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
             send(response, 200, await transcribe(request));
         } else if (request.method === 'POST' && pathname === '/api/chat') {

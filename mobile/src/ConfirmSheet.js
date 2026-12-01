@@ -1,9 +1,9 @@
 import Feather from '@expo/vector-icons/Feather';
-import { useEffect, useState } from 'react';
+import { requireOptionalNativeModule } from 'expo';
+import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { api, post } from './api';
 import { dateLabel, formatMoney } from './format';
-import { canSign, createKey, deviceIdentity, deviceName, pinPattern, signText } from './signing';
 import { Button, colors } from './ui';
 
 // The incoming SMS is simulated: the server returns its text and the sheet shows it like a phone notification.
@@ -33,7 +33,7 @@ function DigitsInput({ value, onChange, onSubmit, secret, autoFocus = true }) {
 export default function ConfirmSheet({ order, accountId, executeOn = null, itemId = null, onClose, onDone }) {
     const scope = { accountId, ...(executeOn && { executeOn }) };
     const finish = (proof) => post(`/api/orders/${order.id}/${executeOn ? 'approve' : 'confirm'}`, { ...scope, ...(itemId && { itemId }), ...proof });
-    const signing = canSign();
+    const [signing, setSigning] = useState(null);
     const [challenge, setChallenge] = useState(null);
     const [hasKey, setHasKey] = useState(false);
     const [step, setStep] = useState('choose');
@@ -44,14 +44,26 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
 
-    const loadChallenge = async () => setChallenge(await post(`/api/orders/${order.id}/challenge`, scope));
+    const loadChallenge = useCallback(async () => {
+        setChallenge(await post(`/api/orders/${order.id}/challenge`, { accountId, ...(executeOn && { executeOn }) }));
+    }, [accountId, executeOn, order.id]);
 
     useEffect(() => {
         let active = true;
-        if (signing) deviceIdentity().then((identity) => active && setHasKey(Boolean(identity))).catch(() => {});
-        loadChallenge().catch((problem) => active && setError(problem.message));
+        if (Platform.OS !== 'web' && ['ExpoCrypto', 'ExpoCryptoAES', 'ExpoSecureStore'].every(requireOptionalNativeModule)) {
+            import('./signing').then(async (module) => {
+                const identity = await module.deviceIdentity();
+                if (!active) return;
+                setHasKey(Boolean(identity));
+                setSigning(module);
+                await loadChallenge().catch((problem) => active && setError(problem.message));
+            }).catch(() => {
+                // Expo Go builds can omit the native modules needed for the signing key.
+                if (active) setSigning(null);
+            });
+        }
         return () => { active = false; };
-    }, [order.id]);
+    }, [loadChallenge]);
 
     async function run(task) {
         setBusy(true);
@@ -66,7 +78,7 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                 setStep('choose');
             }
             // Every signature attempt spends the one-time challenge, so fetch a fresh one for the next try.
-            loadChallenge().catch(() => {});
+            if (signing) loadChallenge().catch(() => {});
         } finally {
             setBusy(false);
         }
@@ -74,39 +86,39 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
 
     // The server trusts a new key only after the code sent by SMS is entered on this phone.
     async function bindDevice(identity) {
-        const result = await post('/api/devices/register', { ...identity, name: deviceName });
+        const result = await post('/api/devices/register', { ...identity, name: signing.deviceName });
         setSms(result.sms);
         setCode('');
         setStep('bind');
     }
 
     async function signAndConfirm(signingPin) {
-        const { signature, deviceId } = await signText(challenge.text, signingPin);
+        const { signature, deviceId } = await signing.signText(challenge.text, signingPin);
         try {
             onDone(await finish({ method: 'signature', deviceId, challengeId: challenge.challengeId, signature }));
         } catch (problem) {
             if (problem.code !== 'device_unknown') throw problem;
-            await bindDevice(await deviceIdentity());
+            await bindDevice(await signing.deviceIdentity());
         }
     }
 
     const sign = () => run(async () => {
-        const identity = await deviceIdentity();
+        const identity = await signing.deviceIdentity();
         const { status } = await api(`/api/devices/${identity.deviceId}`);
         if (status === 'active') await signAndConfirm(pin);
         else await bindDevice(identity);
     });
 
     const setUp = () => run(async () => {
-        if (!pinPattern.test(pin)) throw new Error('PIN подписи — 6 цифр.');
+        if (!signing.pinPattern.test(pin)) throw new Error('PIN подписи — 6 цифр.');
         if (pin !== pinRepeat) throw new Error('PIN-коды не совпадают.');
-        const identity = await createKey(pin);
+        const identity = await signing.createKey(pin);
         setHasKey(true);
         await bindDevice(identity);
     });
 
     const bind = () => run(async () => {
-        const { deviceId } = await deviceIdentity();
+        const { deviceId } = await signing.deviceIdentity();
         await post('/api/devices/verify', { deviceId, code });
         setSms(null);
         setStep('choose');
@@ -148,13 +160,17 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
 
                         {step === 'choose' ? (
                             <>
-                                <Text style={styles.label}>Что будет подписано</Text>
-                                {challenge ? <Text style={styles.signed}>{challenge.text}</Text> : <ActivityIndicator color={colors.deep} />}
+                                {signing ? (
+                                    <>
+                                        <Text style={styles.label}>Что будет подписано</Text>
+                                        {challenge ? <Text style={styles.signed}>{challenge.text}</Text> : <ActivityIndicator color={colors.deep} />}
+                                    </>
+                                ) : null}
                                 {signing && hasKey ? (
                                     <>
                                         <Text style={styles.label}>PIN подписи</Text>
                                         <DigitsInput value={pin} onChange={setPin} onSubmit={sign} secret autoFocus={false} />
-                                        <Button title="Подписать платёж" onPress={sign} disabled={!challenge || !pinPattern.test(pin) || busy} />
+                                        <Button title="Подписать платёж" onPress={sign} disabled={!challenge || !signing.pinPattern.test(pin) || busy} />
                                     </>
                                 ) : null}
                                 {signing && !hasKey ? (
@@ -163,7 +179,7 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                                         <Text style={styles.hint}>Ключ подписи создаётся на этом телефоне и защищается вашим PIN.</Text>
                                     </>
                                 ) : null}
-                                {!signing ? <Text style={styles.hint}>Цифровая подпись доступна в приложении на телефоне.</Text> : null}
+                                {!signing ? <Text style={styles.hint}>Для подтверждения используйте код из SMS.</Text> : null}
                                 <Button title="Получить код по SMS" kind={signing ? 'secondary' : 'primary'} onPress={requestSms} disabled={busy} />
                             </>
                         ) : null}
@@ -184,13 +200,13 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                             <>
                                 {sms ? <IncomingSms sms={sms} /> : null}
                                 <Text style={styles.label}>{step === 'bind'
-                                    ? `Привязка «${deviceName}» к подписи платежей: введите код из SMS`
+                                    ? `Привязка «${signing.deviceName}» к подписи платежей: введите код из SMS`
                                     : 'Введите код из SMS'}</Text>
                                 <DigitsInput value={code} onChange={setCode} onSubmit={step === 'bind' ? bind : confirmSms} />
                                 <Button title={step === 'bind' ? 'Привязать и подписать' : 'Подтвердить платёж'}
                                     onPress={step === 'bind' ? bind : confirmSms} disabled={code.length !== 6 || busy} />
                                 <Button title="Отправить код ещё раз" kind="secondary"
-                                    onPress={step === 'bind' ? () => run(async () => bindDevice(await deviceIdentity())) : requestSms} disabled={busy} />
+                                    onPress={step === 'bind' ? () => run(async () => bindDevice(await signing.deviceIdentity())) : requestSms} disabled={busy} />
                             </>
                         ) : null}
 

@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
+import { File } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { api } from './api';
+import { api, post } from './api';
 import { colors } from './ui';
 
 const recordingMs = 7000;
@@ -37,9 +38,15 @@ export default function VoiceCommand({ disabled, onSend }) {
             }
             if (session.current !== current) return;
             if (!recorder.uri) throw new Error('Аудиозапись не сохранилась. Попробуйте ещё раз.');
-            const body = new FormData();
-            body.append('file', { uri: recorder.uri, name: 'command.m4a', type: 'audio/mp4' });
-            const { message } = await api('/api/voice/transcribe', { method: 'POST', body });
+            let audio;
+            try {
+                audio = await new File(recorder.uri).base64();
+            } catch {
+                throw new Error('Не удалось прочитать запись с телефона. Запишите команду ещё раз.');
+            }
+            if (session.current !== current) return;
+            if (!audio) throw new Error('Запись пустая. Запишите команду ещё раз.');
+            const { message } = await post('/api/voice/transcribe', { audio });
             if (session.current !== current) return;
             const reply = await onSend(message, { voice: true });
             if (session.current !== current) return;
@@ -65,6 +72,8 @@ export default function VoiceCommand({ disabled, onSend }) {
         setError('');
         setPhase('starting');
         try {
+            await api('/api/voice/status');
+            if (session.current !== current) return;
             const permission = await AudioModule.requestRecordingPermissionsAsync();
             if (session.current !== current) return;
             if (!permission.granted) throw new Error('Разрешите доступ к микрофону в настройках устройства.');
@@ -92,7 +101,7 @@ export default function VoiceCommand({ disabled, onSend }) {
 
     const recording = phase === 'recording';
     const locked = !recording && (disabled || phase !== 'idle');
-    const label = { idle: 'Голосовая команда', starting: 'Открываю микрофон…',
+    const label = { idle: 'Голосовая команда', starting: 'Проверяю связь…',
         recording: 'Говорите · до 7 секунд', processing: 'Распознаю команду…' }[phase];
     return (
         <View style={styles.area}>

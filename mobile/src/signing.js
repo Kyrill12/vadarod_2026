@@ -18,9 +18,6 @@ const utf8 = (text) => new TextEncoder().encode(text);
 export const deviceName = Platform.OS === 'ios' ? 'iPhone' : Platform.OS === 'android' ? 'Android' : 'Браузер';
 export const pinPattern = /^\d{6}$/;
 
-// The browser preview has no keychain, so there payments are confirmed by SMS only.
-export const canSign = () => Platform.OS !== 'web';
-
 // Slows down guessing a stolen vault: every PIN try costs thousands of SHA-512 rounds.
 function pinKey(pin, salt) {
     let digest = nacl.hash(new Uint8Array([...salt, ...utf8(pin)]));
