@@ -18,8 +18,9 @@ export const plans = [
         autopay: null, what_if: 'full', search_days: null, multi_actions: 8, reports: true },
 ];
 export const whatIfLevels = { basic: 1, extended: 2, full: 3 };
-// A new client starts on the free plan.
-const defaultPlan = 'start';
+// The free plan for new clients is Start, but the sandbox starts on Max so a demo is never cut short by a limit.
+// FINPILOT_PLAN=start shows the free plan from the first launch; a plan chosen in the app is kept in plan.json.
+const defaultPlan = plans.some(({ id }) => id === process.env.FINPILOT_PLAN?.trim()) ? process.env.FINPILOT_PLAN.trim() : 'max';
 const dayMs = 86_400_000;
 const byId = (id) => plans.find((plan) => plan.id === id);
 const within = (limit, value) => limit === null || value < limit;

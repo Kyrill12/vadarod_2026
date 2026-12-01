@@ -176,8 +176,8 @@ const server = createServer(async (request, response) => {
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
-            // Every message to the assistant counts against the plan's weekly allowance.
-            const spent = tariffs.spend();
+            // Every message to the assistant counts against the plan's weekly allowance, except "почему?" and service commands.
+            const spent = orchestratorAgent.isService(message) ? { allowed: true } : tariffs.spend();
             if (!spent.allowed) {
                 audit.log({ type: 'plan_limit', account_id: accountId, plan: spent.plan.id, limit: spent.plan.weekly_requests, result: 'refused' });
                 send(response, 200, { ...tariffs.limitReply(spent), tariff: tariffs.status() });

@@ -767,7 +767,14 @@ async function answerBatch(api, accountId, commands, audit) {
     return { reply: [lead, ...results.map(({ reply }) => reply)].filter(Boolean).join('\n\n'), lead, results };
 }
 
+// "Почему?", the audit log and the demo fault switch are about the agent itself, not new work for it.
+const serviceActions = new Set(['why', 'audit', 'fault_on', 'fault_off']);
+
 export const orchestratorAgent = {
+    // Such messages are free on every plan: explaining an answer is part of the answer.
+    isService(message) {
+        return splitCommands(normalize(message)).length === 1 && serviceActions.has(localIntent(message)?.action);
+    },
     async answer(api, accountId, message, audit, plan = null) {
         activePlan = plan;
         const commands = splitCommands(normalize(message));
