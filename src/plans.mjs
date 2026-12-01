@@ -8,9 +8,9 @@ import { BankError } from './bank.mjs';
 // search_days — how far back the assistant searches the statement; multi_actions — actions in one message;
 // reports — statement export. Prices are not set yet: price_minor stays null until the team agrees on them.
 export const plans = [
-    { id: 'start', name: 'Start', free: false, price_minor: null, weekly_requests: 15, accounts: 1, voice_seconds: 180,
+    { id: 'start', name: 'Start', free: true, price_minor: null, weekly_requests: 15, accounts: 1, voice_seconds: 180,
         autopay: 3, what_if: null, search_days: 30, multi_actions: 1, reports: false },
-    { id: 'standard', name: 'Standard', free: true, price_minor: null, weekly_requests: 300, accounts: 2, voice_seconds: null,
+    { id: 'standard', name: 'Standard', free: false, price_minor: null, weekly_requests: 300, accounts: 2, voice_seconds: null,
         autopay: 5, what_if: 'basic', search_days: 90, multi_actions: 2, reports: false },
     { id: 'pro', name: 'Pro', free: false, price_minor: null, weekly_requests: 750, accounts: 4, voice_seconds: null,
         autopay: 7, what_if: 'extended', search_days: 365, multi_actions: 4, reports: true },
@@ -18,7 +18,8 @@ export const plans = [
         autopay: null, what_if: 'full', search_days: null, multi_actions: 8, reports: true },
 ];
 export const whatIfLevels = { basic: 1, extended: 2, full: 3 };
-const defaultPlan = 'standard';
+// A new client starts on the free plan.
+const defaultPlan = 'start';
 const dayMs = 86_400_000;
 const byId = (id) => plans.find((plan) => plan.id === id);
 const within = (limit, value) => limit === null || value < limit;
