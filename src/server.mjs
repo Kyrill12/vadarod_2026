@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BankError, openBank } from './bank.mjs';
 import { createConfirmations } from './confirmations.mjs';
+import { createAudit } from './audit.mjs';
+import { createBankApi } from './bank-api.mjs';
 import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
 import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
@@ -28,6 +30,10 @@ const localFile = (name) => process.env.FINPILOT_DB
     : fileURLToPath(new URL(`../.local/${name}`, import.meta.url));
 const confirmations = createConfirmations(localFile('devices.json'));
 const plans = createPlanStore(localFile('planned.json'));
+const audit = createAudit(localFile('audit.jsonl'));
+const bankApi = createBankApi(bank);
+const orderFacts = (order) => ({ order_id: order.id, account_id: order.account_id, counterparty: order.counterparty_name,
+    document_ref: order.document_ref, amount_minor: order.amount_minor });
 const autopay = createAutopay(localFile('autopay.json'), bank);
 autopay.runDue();
 const isDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
@@ -159,9 +165,13 @@ const server = createServer(async (request, response) => {
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
-            send(response, 200, await orchestratorAgent.answer(bank, accountId, message.trim()));
+            send(response, 200, await orchestratorAgent.answer(bankApi.client, accountId, message.trim(), audit));
+        } else if (request.method === 'GET' && pathname === '/api/audit') {
+            send(response, 200, { entries: audit.list(Math.min(Number(url.searchParams.get('limit')) || 50, 500)) });
         } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/cancel$/i.test(pathname)) {
-            send(response, 200, bank.cancel(pathname.split('/')[3]));
+            const order = bank.cancel(pathname.split('/')[3]);
+            audit.log({ type: 'payment_cancelled', actor: 'user', ...orderFacts(order), result: 'not_sent' });
+            send(response, 200, order);
         } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/(confirm|approve|sms|challenge)$/i.test(pathname)) {
             const [, , , id, action] = pathname.split('/');
             const body = await input(request) ?? {};
@@ -173,17 +183,52 @@ const server = createServer(async (request, response) => {
             if (!order) throw new BankError('Платёжное поручение не найдено.', 404);
             const scheduledOn = autopay.scheduledOrders(body.accountId).get(id);
             if (scheduledOn) throw new BankError(`Платёж уже запланирован на ${scheduledOn}. Отмените автоплатёж, чтобы изменить его.`, 409);
-            if (action === 'sms') send(response, 200, confirmations.sms(order, executeOn));
-            else if (action === 'challenge') send(response, 200, confirmations.challenge(order, executeOn));
-            else if (action === 'approve') {
-                // An autopayment is approved now, with the same SMS code or signature, for its date.
-                if (!executeOn || typeof body.itemId !== 'string') throw new BankError('Не указан платёж и дата исполнения.');
-                confirmations.check(order, body, executeOn);
-                send(response, 200, autopay.approve(data, plans.list(body.accountId), body.itemId, order, executeOn));
+            if (action === 'sms' || action === 'challenge') {
+                const result = action === 'sms' ? confirmations.sms(order, executeOn) : confirmations.challenge(order, executeOn);
+                audit.log({ type: 'confirmation_requested', method: action === 'sms' ? 'sms' : 'signature', execute_on: executeOn, ...orderFacts(order) });
+                send(response, 200, result);
+                return;
+            }
+            const proof = { method: body.method ?? null, device_id: body.method === 'signature' ? body.deviceId ?? null : null, execute_on: executeOn };
+            try {
+                if (action === 'approve') {
+                    // An autopayment is approved now, with the same SMS code or signature, for its date.
+                    if (!executeOn || typeof body.itemId !== 'string') throw new BankError('Не указан платёж и дата исполнения.');
+                    confirmations.check(order, body, executeOn);
+                } else {
+                    // Money moves only with an SMS code or a signature from a bound device.
+                    confirmations.check(order, body);
+                }
+            } catch (error) {
+                audit.log({ type: 'confirmation_rejected', ...proof, ...orderFacts(order), reason: error.message, result: 'not_sent' });
+                throw error;
+            }
+            audit.log({ type: 'payment_confirmed', actor: 'user', ...proof, ...orderFacts(order) });
+            if (action === 'approve') {
+                const result = autopay.approve(data, plans.list(body.accountId), body.itemId, order, executeOn);
+                audit.log({ type: 'autopay_scheduled', ...orderFacts(order), execute_on: executeOn });
+                send(response, 200, result);
             } else {
-                // Money moves only with an SMS code or a signature from a bound device.
-                confirmations.check(order, body);
-                send(response, 200, bank.confirm(id));
+                try {
+                    let booked;
+                    try {
+                        booked = bankApi.client.post(`/payments/${id}/execute`);
+                    } catch (error) {
+                        audit.log({ type: 'api_call', api: `POST /bank/v1/payments/${id}/execute`, account_id: order.account_id, status: error.status, code: error.code });
+                        if (error.status < 500) throw error;
+                        throw Object.assign(new BankError(`Банк не принял платёж: сервис исполнения вернул ошибку ${error.status}. ` +
+                            'Платёж не отправлен, деньги не списаны, черновик сохранён. Повторите подтверждение через минуту — понадобится новый код.', 503),
+                        { code: error.code });
+                    }
+                    audit.log({ type: 'payment_sent', api: `POST /bank/v1/payments/${id}/execute`, ...orderFacts(booked),
+                        status: booked.status, transaction_id: booked.booked_transaction_id });
+                    orchestratorAgent.noteConfirmation(order, { method: body.method, booked });
+                    send(response, 200, booked);
+                } catch (error) {
+                    audit.log({ type: 'payment_failed', ...orderFacts(order), reason: error.message, failure_code: error.code ?? null, result: 'not_sent' });
+                    orchestratorAgent.noteConfirmation(order, { method: body.method, failure: error.message });
+                    throw error;
+                }
             }
         } else if (request.method === 'POST' && pathname === '/api/devices/register') {
             send(response, 200, confirmations.registerDevice(await input(request) ?? {}));
@@ -191,6 +236,10 @@ const server = createServer(async (request, response) => {
             send(response, 200, confirmations.verifyDevice(await input(request) ?? {}));
         } else if (request.method === 'GET' && /^\/api\/devices\/[a-z0-9-]+$/i.test(pathname)) {
             send(response, 200, confirmations.deviceStatus(pathname.split('/')[3]));
+        } else if (pathname.startsWith('/bank/v1/')) {
+            const body = request.method === 'POST' ? await input(request) : null;
+            const result = bankApi.handle(request.method, pathname.slice('/bank/v1'.length), url.searchParams, body);
+            send(response, result.status, result.body);
         } else if (request.method === 'GET' && pathname === '/favicon.ico') {
             send(response, 204, '', 'image/x-icon');
         } else {

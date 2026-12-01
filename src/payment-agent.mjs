@@ -77,21 +77,23 @@ export const paymentAgent = {
         const [payee] = payees;
         if (!payee) {
             const lead = 'Не нашёл такого получателя в справочнике. Новых получателей через чат не добавляю.';
-            throw ask([`${lead} Доступны:`, ...data.payees.map(({ name }) => `• ${name}`)].join('\n'), {
+            // The amount stays remembered, so naming a payee from the list completes this payment.
+            throw Object.assign(ask([`${lead} Доступны:`, ...data.payees.map(({ name }) => `• ${name}`)].join('\n'), {
                 lead, title: 'Получатели из справочника',
                 items: data.payees.map(({ name }) => ({ title: name })),
-            });
+            }), { need: { amountMinor } });
         }
         const payeeBills = open.filter(({ counterparty_id }) => counterparty_id === payee.id);
         if (!amountMinor) {
             if (payeeBills.length === 1) return payBill(data, payeeBills[0], amountMinor);
             if (payeeBills.length > 1) choose(payeeBills, `У получателя «${payee.name}» несколько открытых счетов. Какой оплатить?`);
-            throw new BankError(`Какую сумму перевести получателю «${payee.name}»? Например: «Переведи 25 тысяч BYN ${payee.name}».`);
+            throw Object.assign(new BankError(`Какую сумму перевести получателю «${payee.name}»? Например: «25 тысяч BYN».`),
+                { need: { target: normalize(payee.name) } });
         }
         return { account_id: data.accountId, counterparty_id: payee.id, obligation_id: null, document_ref: null, amount_minor: amountMinor };
     },
     // What the user checks before confirming: who, what for, how much, and what is left afterwards.
-    review(data, draft) {
+    review(data, draft, purpose) {
         const bill = data.bills.find(({ id }) => id === draft.obligation_id);
         const payee = data.payees.find(({ id }) => id === draft.counterparty_id);
         const position = financeAgent.position(data);
@@ -101,9 +103,9 @@ export const paymentAgent = {
         const freeAfter = funds.free_minor - (draft.obligation_id && counted ? 0 : draft.amount_minor);
         const payeeName = payee?.name ?? bill?.counterparty_name;
         const balanceAfter = position.balance.available_minor - draft.amount_minor;
-        const lines = ['Подготовил поручение:', `• Получатель: ${payeeName}`];
+        const lines = ['Черновик платежа подготовлен:', `• Получатель: ${payeeName}`, `• Назначение: ${purpose}`];
         // Amount and payee are on the order card with the confirm button; this card adds the context.
-        const rows = [];
+        const rows = [{ label: 'Назначение', value: purpose }];
         const notes = [];
         if (bill) {
             const overdue = bill.due_date < position.as_of ? ', просрочен' : '';
@@ -133,8 +135,8 @@ export const paymentAgent = {
             lines.push(`• Свободно до ${dayLabel(funds.period_end)}: ${formatMoney(freeAfter)}`);
             rows.push({ label: `Свободно до ${dateText(funds.period_end)}`, value: formatMoney(freeAfter), tone: 'positive' });
         }
-        lines.push('Проверьте данные и подтвердите тестовый платёж.');
-        const card = { lead: 'Подготовил поручение. Проверьте данные и подтвердите тестовый платёж.', title: 'Что изменится', rows, notes };
+        lines.push('Проверьте реквизиты и подтвердите отправку. Без вашего подтверждения платёж не уйдёт.');
+        const card = { lead: 'Черновик платежа подготовлен. Подтвердите отправку.', title: 'Что изменится', rows, notes };
         return { reply: lines.join('\n'), card, warnings: shortfall ? [shortfall] : [] };
     },
 };

@@ -6,21 +6,27 @@ import ChatCard from '../ChatCard';
 import { OrderCard } from '../ui';
 import { glass, themed, useColors } from '../theme';
 
-function VoiceUnavailable() {
-    const styles = useStyles();
-    return <Text style={styles.note}>В этой сборке модуль голосового ввода недоступен.</Text>;
+// The reason is shown on screen, so a phone without voice says which module or load step failed.
+function voiceUnavailable(reason) {
+    console.warn(`Голосовой ввод недоступен: ${reason}`);
+    return function VoiceUnavailable() {
+        const styles = useStyles();
+        return <Text style={styles.note}>Голосовой ввод недоступен: {reason}</Text>;
+    };
 }
 
 const VoiceCommand = lazy(async () => {
-    if (!['ExpoAudio', 'ExpoSpeech', 'FileSystem'].every(requireOptionalNativeModule)) {
-        return { default: VoiceUnavailable };
-    }
-    return import('../VoiceCommand').catch(() => ({ default: VoiceUnavailable }));
+    const missing = ['ExpoAudio', 'ExpoSpeech', 'FileSystem'].filter((name) => !requireOptionalNativeModule(name));
+    if (missing.length) return { default: voiceUnavailable(`в сборке нет модулей ${missing.join(', ')}`) };
+    return import('../VoiceCommand').catch((problem) => ({ default: voiceUnavailable(`не загрузился компонент записи (${problem?.message ?? problem})`) }));
 });
 
 const prompts = [
     ['Баланс', 'Покажи баланс'],
     ['Свободные деньги', 'Сколько я могу потратить?'],
+    ['Хватит ли денег', 'Хватит ли денег до конца месяца?'],
+    ['Найти платёж', 'Когда мы последний раз платили за аренду?'],
+    ['Почему?', 'Почему ты так решил?'],
     ['Счета к оплате', 'Какие счета к оплате?'],
     ['Поступления', 'Какие поступления ожидаются?'],
     ['Регулярные платежи', 'Какие регулярные расходы запланировать на следующий месяц?'],

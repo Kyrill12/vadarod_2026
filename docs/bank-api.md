@@ -1,0 +1,42 @@
+# Mock-API банка ФинПилота
+
+Синтетический банк для демо. Все эндпоинты под `http://127.0.0.1:4173/bank/v1`, ответы в JSON, суммы в копейках BYN (`*_minor`). Данные — снимок `banking-fixtures/banking.sqlite`. Агент получает банковские данные только через этот API. Чтобы подключить песочницу организаторов, нужно заменить обработчики в `src/bank-api.mjs`, агента менять не нужно.
+
+## Эндпоинты
+
+| Метод | Путь | Что делает |
+| --- | --- | --- |
+| GET | `/profile` | Профиль клиента и банковская дата (`business_date`). |
+| GET | `/accounts` | Счета с остатками. |
+| GET | `/accounts/{id}/balance` | Учтённый, удержанный и доступный остаток. |
+| GET | `/accounts/{id}/transactions` | Выписка. Фильтры: `counterparty_id` (через запятую), `category`, `from`, `to` (ГГГГ-ММ-ДД), `direction` (`in`/`out`), `status` (`booked`/`pending`/`cancelled`). |
+| GET | `/accounts/{id}/obligations` | Счета к оплате и их оплаченная часть. |
+| GET | `/accounts/{id}/receivables` | Ожидаемые и просроченные поступления. |
+| GET | `/accounts/{id}/payments` | Платёжные поручения. |
+| GET | `/counterparties` | Справочник получателей с платёжными реквизитами. |
+| POST | `/payments/check` | Проверка рисков черновика без побочных эффектов: дубль, первый платёж получателю, нехватка средств. |
+| POST | `/payments` | Создать черновик. Тело: `account_id`, `counterparty_id`, `amount_minor`, необязательно `obligation_id`, `document_ref`, `purpose`. Ответ 201. |
+| POST | `/payments/{id}/cancel` | Отменить черновик. |
+| POST | `/payments/{id}/execute` | Исполнить платёж. Снаружи всегда 403: исполнение вызывает только `POST /api/orders/{id}/confirm` после кода из SMS или подписи. |
+
+Списки возвращаются как `{ "items": [...], "count": N }`. Выписка дополнительно возвращает применённые `filters` и `source`.
+
+```json
+GET /bank/v1/accounts/acc_main/transactions?counterparty_id=cp_landlord&direction=out
+{ "items": [{ "id": "txn_f09", "booking_date": "2026-10-05", "amount_minor": -9500000,
+  "counterparty_name": "Демо Аренда", "description": "Аренда за октябрь", "document_ref": "RENT-10", "status": "booked" }, ...],
+  "count": 2, "filters": { "counterparty_id": "cp_landlord", "direction": "out", ... }, "source": "bank_transactions" }
+```
+
+## Ошибки
+
+Любая ошибка: `{ "error": { "code": "...", "message": "..." } }`.
+
+| HTTP | Код | Когда |
+| --- | --- | --- |
+| 400 | `VALIDATION_ERROR` | Некорректные параметры: сумма не положительная, нет получателя, неверная дата. |
+| 403 | `FORBIDDEN` | Попытка исполнить платёж без подтверждения клиента. |
+| 404 | `NOT_FOUND` | Нет счёта, поручения, эндпоинта или реквизитов получателя. |
+| 409 | `CONFLICT` | Счёт уже оплачен, сумма больше остатка по счёту, дубль, нехватка средств, поручение не черновик. |
+| 500 | `BANK_TEMPORARILY_UNAVAILABLE` | Сбой банка. Включается фразой в чате «включи сбой банка» (все вызовы) или «включи сбой отправки» (только исполнение), выключается «выключи сбой». То же через переменную `FINPILOT_FAULT=read` или `send`. |
+| 500 | `INTERNAL_ERROR` | Непредвиденная ошибка. |

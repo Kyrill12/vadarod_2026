@@ -1,0 +1,96 @@
+import { BankError } from './bank.mjs';
+import { faults } from './faults.mjs';
+
+// Mock bank API: fixed endpoints under /bank/v1 over the synthetic database, one error format, demo faults.
+// The agent reaches bank data only through this API; a real sandbox would replace the handlers, not the agent.
+const codes = { 400: 'VALIDATION_ERROR', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 409: 'CONFLICT', 500: 'INTERNAL_ERROR' };
+const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value);
+
+export function createBankApi(bank) {
+    const snapshot = (accountId) => bank.snapshot(accountId);
+    const list = (items) => ({ items, count: items.length });
+
+    function transactions({ id }, query) {
+        const filters = Object.fromEntries(['counterparty_id', 'category', 'from', 'to', 'direction', 'status']
+            .map((key) => [key, query.get(key) || null]));
+        if (filters.from && !isDate(filters.from) || filters.to && !isDate(filters.to)) throw new BankError('Даты from и to задаются как ГГГГ-ММ-ДД.');
+        if (filters.direction && !['in', 'out'].includes(filters.direction)) throw new BankError('direction принимает in или out.');
+        const counterparties = filters.counterparty_id?.split(',');
+        const items = snapshot(id).transactions.filter((entry) => {
+            const date = entry.booking_date ?? entry.occurred_at.slice(0, 10);
+            return (!counterparties || counterparties.includes(entry.counterparty_id))
+                && (!filters.category || entry.category === filters.category)
+                && (!filters.from || date >= filters.from) && (!filters.to || date <= filters.to)
+                && (!filters.direction || (filters.direction === 'in' ? entry.amount_minor > 0 : entry.amount_minor < 0))
+                && (!filters.status || entry.status === filters.status);
+        });
+        return { ...list(items), filters, source: 'bank_transactions' };
+    }
+
+    function draftFrom(body) {
+        if (!body || typeof body !== 'object') throw new BankError('Ожидается JSON с реквизитами платежа.');
+        const { account_id, counterparty_id, amount_minor } = body;
+        if (typeof account_id !== 'string') throw new BankError('Не указан счёт списания account_id.');
+        if (typeof counterparty_id !== 'string') throw new BankError('Не указан получатель counterparty_id.');
+        if (!Number.isSafeInteger(amount_minor) || amount_minor <= 0) throw new BankError('amount_minor должен быть положительным целым числом копеек.');
+        const data = snapshot(account_id);
+        if (!data.payees.some(({ id }) => id === counterparty_id)) throw new BankError('У получателя нет платёжных реквизитов в справочнике.', 404);
+        return { account_id, counterparty_id, amount_minor, obligation_id: body.obligation_id ?? null, document_ref: body.document_ref ?? null };
+    }
+
+    const routes = [
+        ['GET', /^\/profile$/, () => bank.company],
+        ['GET', /^\/accounts$/, () => list(snapshot('acc_main').accounts)],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/balance$/, ({ id }) => {
+            const account = bank.account(id);
+            return { account_id: id, currency: 'BYN', as_of: bank.company.business_date, booked_minor: account.booked_balance_minor,
+                held_minor: account.held_minor, available_minor: account.available_balance_minor };
+        }],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/transactions$/, transactions],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/obligations$/, ({ id }) => list(snapshot(id).bills)],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/receivables$/, ({ id }) => list(snapshot(id).receivables)],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/payments$/, ({ id }) => list(snapshot(id).orders)],
+        ['GET', /^\/counterparties$/, () => list(snapshot('acc_main').payees)],
+        // Risk check without side effects: duplicates, first payment to a payee, insufficient funds.
+        ['POST', /^\/payments\/check$/, (_, __, body) => bank.inspect(draftFrom(body))],
+        ['POST', /^\/payments$/, (_, __, body) => [201, bank.draftPayment(draftFrom(body))]],
+        ['POST', /^\/payments\/(?<id>[\w-]+)\/cancel$/, ({ id }) => bank.cancel(id)],
+        // Execution is never open to callers: only the confirmation route calls it, after an SMS code or a signature.
+        ['POST', /^\/payments\/(?<id>[\w-]+)\/execute$/, ({ id }, _, __, internal) => {
+            if (!internal) throw new BankError('Платёж исполняется только после подтверждения клиента через /api/orders/{id}/confirm.', 403);
+            if (faults.send) throw Object.assign(new BankError('Сервис исполнения платежей временно недоступен.', 500), { code: 'BANK_TEMPORARILY_UNAVAILABLE' });
+            return bank.confirm(id);
+        }],
+    ];
+
+    // Never throws: every outcome is a status and a JSON body, as over HTTP.
+    function handle(method, path, query = new URLSearchParams(), body = null, internal = false) {
+        try {
+            if (faults.read) throw Object.assign(new BankError('Банковский сервис временно недоступен.', 500), { code: 'BANK_TEMPORARILY_UNAVAILABLE' });
+            for (const [verb, pattern, handler] of routes) {
+                const match = verb === method && path.match(pattern);
+                if (!match) continue;
+                const result = handler(match.groups ?? {}, query, body, internal);
+                return Array.isArray(result) ? { status: result[0], body: result[1] } : { status: 200, body: result };
+            }
+            return { status: 404, body: { error: { code: 'NOT_FOUND', message: 'Эндпоинт не найден.' } } };
+        } catch (error) {
+            if (!(error instanceof BankError)) console.error(error);
+            const status = error instanceof BankError ? error.status : 500;
+            return { status, body: { error: { code: error.code ?? codes[status] ?? 'ERROR', message: status === 500 && !error.code ? 'Внутренняя ошибка банка.' : error.message } } };
+        }
+    }
+
+    // The in-process client the agent uses; a failed call throws BankError with the API's status and code.
+    function request(method, target, body) {
+        const url = new URL(target, 'http://bank');
+        const { status, body: result } = handle(method, url.pathname, url.searchParams, body, true);
+        if (status >= 400) throw Object.assign(new BankError(result.error.message, status), { code: result.error.code });
+        return result;
+    }
+
+    return {
+        handle,
+        client: { get: (target) => request('GET', target), post: (target, body) => request('POST', target, body ?? {}) },
+    };
+}
