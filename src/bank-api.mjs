@@ -58,6 +58,12 @@ export function createBankApi(bank) {
         ['GET', /^\/counterparties$/, () => list(snapshot('acc_main').payees)],
         // Risk check without side effects: duplicates, first payment to a payee, insufficient funds.
         ['POST', /^\/payments\/check$/, (_, __, body) => bank.inspect(draftFrom(body))],
+        ['POST', /^\/payments\/batch$/, (_, __, body) => {
+            if (!Array.isArray(body?.payments) || !body.payments.length || body.payments.length > 8) {
+                throw new BankError('Передайте от одного до восьми платежей.');
+            }
+            return [201, bank.draftPayments(body.account_id, body.payments.map(draftFrom))];
+        }],
         ['POST', /^\/payments$/, (_, __, body) => [201, bank.draftPayment(draftFrom(body))]],
         ['POST', /^\/payments\/(?<id>[\w-]+)\/cancel$/, ({ id }) => bank.cancel(id)],
         // Execution is never open to callers: only the confirmation route calls it, after an SMS code or a signature.

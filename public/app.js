@@ -271,16 +271,16 @@ async function sendMessage(message) {
     appendMessage(message, 'user');
     const waiting = appendMessage('Готовлю ответ…', 'assistant');
     try {
-        const { reply, order, card } = await api('/api/chat', {
+        const { reply, order, card, lead, results } = await api('/api/chat', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, accountId: senderAccount }),
         });
-        waiting.textContent = card?.lead ?? reply;
-        let last = waiting;
-        if (card) {
-            last.insertAdjacentHTML('afterend', chatCard(card));
-            last = last.nextElementSibling;
+        const answers = results?.length ? [...(lead ? [{ reply: lead }] : []), ...results] : [{ reply, card, order }];
+        for (const [index, answer] of answers.entries()) {
+            const line = index ? appendMessage(answer.card?.lead ?? answer.reply, 'assistant') : waiting;
+            if (!index) line.textContent = answer.card?.lead ?? answer.reply;
+            const markup = (answer.card ? chatCard(answer.card) : '') + (answer.order ? orderCard(answer.order) : '');
+            if (markup) line.insertAdjacentHTML('afterend', markup);
         }
-        if (order) last.insertAdjacentHTML('afterend', orderCard(order));
     } catch (error) {
         waiting.textContent = error.message;
     } finally {

@@ -5,11 +5,13 @@ import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agen
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { paymentAgent } from './payment-agent.mjs';
+import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
+import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
 import { findRecurring, recurringCard, recurringText } from './recurring.mjs';
 
 export { analyticsAgent, financeAgent, paymentAgent };
 
-const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
+const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').trim();
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
 
 const amountPattern = /(?:^|\s)(\d{1,3}(?:[   ]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*(тысяч[а-я]*|тыс\.?|byn|br|(?:белорусск[а-я]*\s+|бел\.\s*)?руб(?:л[а-я]*)?)(?=$|[\s.,!?])/u;
@@ -22,7 +24,7 @@ const amountIn = (text) => {
 const filler = /(?:^|\s)(?:денег|деньги|деньжат|средства|сумму|немного|пожалуйста|кому-нибудь|кому-то|оплату|платеж|перевод)(?=$|[\s.,!?])/gu;
 
 function localIntent(message) {
-    const text = normalize(message);
+    const text = normalize(message).replace(/[«»"“”]/gu, '');
     if (/^(?:а\s+)?(?:почему|обоснуй|объясни|откуда\s+(?:это|такие|цифр)|как\s+ты\s+(?:это\s+)?(?:посчитал|решил|понял))/u.test(text)) return { action: 'why' };
     const fault = text.match(/(?:включи|имитируй|смоделируй)\s+сбой(?:\s+(отправк|платеж))?/u);
     if (fault) return { action: 'fault_on', target: fault[1] ? 'send' : 'read' };
@@ -31,20 +33,20 @@ function localIntent(message) {
     if (/^(?:нет|не надо|не нужно|отмена|отмени(?:те)?|стоп|не отправляй|передумал[а]?)[.!\s]*$/u.test(text)) return { action: 'no' };
     if (/журнал|аудит|\bлог/u.test(text)) return { action: 'audit' };
     if (/^(?:пожалуйста[, ]+)?повтори(?:те)?\s/u.test(text)) return { action: 'repeat' };
-    const whatIf = /что\s*,?\s*если|(?:можно|могу|стоит)\s+ли\s+(?:купить|потратить|оплатить)|если\s+(?:куп|потрат|оплат)/u.test(text);
-    if (whatIf || /хватит|хватает|прогноз|кассов[а-я]*\s+разрыв/u.test(text)) {
-        const amount = amountIn(text);
-        if (amount?.minor > 0) return { action: 'what_if', amountMinor: amount.minor };
-        return { action: whatIf ? 'what_if_no_amount' : 'forecast' };
+    const whatIf = /что\s*,?\s*если|(?:можно|могу|стоит)\s+ли\s+(?:купить|потратить|оплатить)|если\s+(?:куп|потрат|оплат)/u.test(text) ||
+        (forecastCommand.test(text) && /куп|покупк|потрат|резерв/u.test(text));
+    if (whatIf) return /\d/u.test(text) ? { action: 'what_if', text } : { action: 'what_if_no_amount' };
+    if (!paymentCommand.test(text) && /хватит|хватает|прогноз|кассов[а-я]*\s+разрыв/u.test(text)) {
+        return { action: 'forecast' };
     }
-    if (/найди|найти|поиск|когда\s.*(?:плат|перевод|получ|поступ|оплач)|последн[а-я]*\s+(?:платеж|перевод|оплат|поступлен|операци|списани)|(?:операци|платеж|списани|поступлени|перевод)[а-я]*\s+(?:за|в|по|от)\s/u.test(text)) {
+    if (!paymentCommand.test(text) && /найди|найти|поиск|когда\s.*(?:плат|перевод|получ|поступ|оплач)|последн[а-я]*\s+(?:платеж|перевод|оплат|поступлен|операци|списани)|(?:операци|платеж|списани|поступлени|перевод)[а-я]*\s+(?:за|в|по|от)\s/u.test(text)) {
         return { action: 'search' };
     }
     if (/^(?:пожалуйста[, ]+)?(?:переведи|оплати|заплати|отправь)(?:те)?\s*(?:денег|деньги)?\s*[.!?]*$/u.test(text)) return { action: 'clarify_payment', amountMinor: null };
-    const payment = text.match(/^(?:пожалуйста[, ]+)?(?:подготовь(?:те)?\s+платеж|оплати(?:те)?|погаси(?:те)?|переведи(?:те)?|заплати(?:те)?|отправь(?:те)?)\s+(.+)$/u);
+    const payment = text.match(paymentCommand);
     if (payment) {
         const target = payment[1];
-        if (documentNumbers(target).length > 1 || /\sи\s/u.test(target)) return { action: 'single_payment' };
+        if (documentNumbers(target).length > 1 || /\s(?:и|или)\s/u.test(message.replace(/«[^»]*»|"[^"]*"|“[^”]*”/gu, ''))) return { action: 'single_payment' };
         if (/[₽€$£¥]|\b(?:rub|rur|usd|eur|gbp|pln|kzt)\b|российск[а-я]*\s+руб|доллар|евро|тенге|злот/u.test(target)) {
             return { action: 'unsupported_currency' };
         }
@@ -52,20 +54,23 @@ function localIntent(message) {
         const negative = target.match(/(?:^|\s)(?:[-−–]|минус)\s*\d[\d   ]*(?:[,.]\d+)?\s*(?:тысяч[а-я]*|тыс\.?|byn|br|руб[а-я]*)?/u);
         if (negative) return { action: 'invalid_negative', target: target.replace(negative[0], ' ').trim() };
         const amount = amountIn(target);
-        if (!amount && /(?:^|\s)\d/u.test(target)) return { action: 'invalid_amount', target: target.replace(/(?:^|\s)\d[\d\s.,]*/gu, ' ').trim() };
+        const remaining = amount ? target.replace(amount.text, ' ') : target;
+        if (/\d/u.test(remaining.replace(/[a-z][a-z\d]*(?:-[a-z\d]+)+/gu, ''))) {
+            return { action: 'invalid_amount', target: remaining.replace(/(?:^|\s)\d[\d\s.,]*/gu, ' ').trim() };
+        }
         if (amount && amount.minor <= 0) return { action: 'invalid_zero', target: target.replace(amount.text, ' ').trim() };
-        const rest = (amount ? target.replace(amount.text, ' ') : target).replace(filler, ' ').replace(/[.,!?]/g, ' ').trim();
+        const rest = remaining.replace(filler, ' ').replace(/[.,!?]/g, ' ').trim();
         if (!rest) return { action: 'clarify_payment', amountMinor: amount?.minor ?? null };
         return { action: 'payment', target, amountMinor: amount?.minor ?? null };
     }
     if (/регулярн|ежемесячн|повторяющ|подписк|каждый\s+месяц|платежный\s+календар/u.test(text)) return { action: 'recurring' };
     if (/свободн|(?:могу|можно|сможем)\s+(?:по)?тратить/u.test(text)) return { action: 'free' };
     if (/баланс|остаток|сколько денег/u.test(text)) return { action: 'balance' };
-    if (/выписк|истори|операци/u.test(text)) return { action: 'history' };
+    if (/выписк|истори|операци|транзакци|движени[ея]\s+средств/u.test(text)) return { action: 'history' };
     if (/кто\s+(?:нам\s+)?должен|дебитор|ожида[а-я]*\s+поступ|поступлени[а-я]*\s+ожида|ждем\s+(?:денег|оплат)/u.test(text)) {
         return { action: 'receivables' };
     }
-    if (/расход|поступ|итог|оборот/u.test(text)) return { action: 'summary' };
+    if (/расход|поступ|итог|оборот|сводк|отчет\s+за\s+месяц/u.test(text)) return { action: 'summary' };
     if (/обязательств|счета|к оплате|что оплатить/u.test(text)) return { action: 'bills' };
     return null;
 }
@@ -324,30 +329,13 @@ function forecast(data, trace) {
     return { reply: reply.join('\n'), card };
 }
 
-function whatIf(data, amountMinor, trace) {
-    trace.step(`Смоделировал покупку на ${formatMoney(amountMinor)} в вариантах: сегодня, сегодня при задержке поступления, после поступления и без покупки.`);
-    const result = analyticsAgent.simulate(data, { purchaseMinor: amountMinor, reserveMinor });
-    const position = financeAgent.position(data);
-    const plan = (option) => `минимальный остаток ${formatMoney(option.minimumBalanceMinor)}${option.minimumDate ? ` (${dateText(option.minimumDate)})` : ''}, ` +
-        `на конец периода ${formatMoney(option.endingBalanceMinor)} — ${option.keepsReserve ? 'резерв сохраняется' : `резерв нарушен на ${formatMoney(option.reserveShortfallMinor)}`}`;
-    trace.facts.push(`Доступный остаток: ${formatMoney(position.balance.available_minor)}.`,
-        ...result.skip.events.map((event) => `${event.type === 'receipt' ? 'Поступление' : 'Обязательство'} ${event.documentRef ?? event.id}: ${signedMoney(event.amountMinor)} · ${dateText(event.date)}.`));
-    trace.assumptions.push(`Резерв ${formatMoney(reserveMinor)} — минимальный остаток, ниже которого не опускаемся. Это моя настройка по умолчанию, а не данные банка.`);
-    if (position.inflows.length) trace.assumptions.push('Ожидаемое поступление придёт в срок и полной суммой; если нет — смотрите вариант «поступление задержится».');
-    trace.gaps.push('Расходы без выставленного счёта в банке не видны и в модель не попали.');
-    const lines = [
-        `• Купить сегодня: ${plan(result.today)}.`,
-        `• Купить сегодня, а поступление задержится: ${plan(result.todayWithoutReceipts)}.`,
-        ...(result.afterReceipt ? [`• Купить ${dateText(result.afterReceipt.purchaseDate)}, после поступления: ${plan(result.afterReceipt)}.`] : []),
-        `• Не покупать: ${plan(result.skip)}.`,
-    ];
-    const advice = {
-        buy_today: 'Покупать можно сегодня: резерв сохраняется даже без ожидаемых поступлений.',
-        buy_after_receipt: `Лучше купить ${result.afterReceipt ? dateText(result.afterReceipt.purchaseDate) : 'после поступления'}, когда придёт оплата от клиента: так остаток не опустится ниже резерва.`,
-        skip_purchase: 'В этом месяце покупку лучше отложить: в любом варианте с покупкой резерв нарушается.',
-    }[result.preferredPlan] ?? 'Резерв нарушается во всех вариантах, даже без покупки. Сначала нужно закрыть разрыв.';
-    trace.conclusion = advice;
-    return { reply: [advice, `Резерв: ${formatMoney(reserveMinor)} (допущение).`, ...lines, 'Это моделирование, ничего не оплачено. Спросите «почему?», чтобы увидеть данные.'].join('\n') };
+function whatIf(data, text, trace) {
+    const result = purchaseScenario(data, text, trace, reserveMinor);
+    if (!trace.conclusion) {
+        trace.reason = result.reply;
+        trace.pending = { kind: 'what_if' };
+    }
+    return result;
 }
 
 function search(data, message, trace) {
@@ -411,14 +399,20 @@ function preparePayment(api, data, draft, purpose, trace, audit) {
         return { reply: risk.warnings[0] };
     }
     const { reply, card, warnings } = paymentAgent.review(data, draft, purpose);
-    const order = trace.call('POST', '/payments', 'создание черновика платёжного поручения',
-        (created) => `черновик ${created.id}, статус ${created.status}`, { ...draft, purpose });
-    audit?.log({ type: 'draft_created', order_id: order.id, account_id: order.account_id, counterparty: order.counterparty_name,
-        document_ref: order.document_ref, amount_minor: order.amount_minor, purpose, status: 'awaiting_confirmation' });
-    trace.facts.push(`Получатель: ${order.counterparty_name}; сумма: ${formatMoney(order.amount_minor)}; назначение: ${purpose}.`);
-    trace.step('Остановился и жду подтверждения: без SMS-кода или подписи платёж не уйдёт, при отказе или молчании черновик остаётся неотправленным.');
-    trace.conclusion = 'черновик платежа подготовлен и ждёт подтверждения.';
-    return { reply, card, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
+    const finish = (order, result = { reply, card }) => {
+        audit?.log({ type: 'draft_created', order_id: order.id, account_id: order.account_id, counterparty: order.counterparty_name,
+            document_ref: order.document_ref, amount_minor: order.amount_minor, purpose, status: 'awaiting_confirmation' });
+        trace.facts.push(`Получатель: ${order.counterparty_name}; сумма: ${formatMoney(order.amount_minor)}; назначение: ${purpose}.`);
+        trace.step('Черновик ждёт подтверждения с помощью SMS-кода или подписи.');
+        trace.conclusion = 'черновик платежа подготовлен и ждёт подтверждения.';
+        return { ...result, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
+    };
+    if (trace.deferPayments) {
+        trace.deferred = { draft: { ...draft, purpose }, finish };
+        return { reply, card };
+    }
+    return finish(trace.call('POST', '/payments', 'создание черновика платёжного поручения',
+        (created) => `черновик ${created.id}, статус ${created.status}`, { ...draft, purpose }));
 }
 
 function repeat(api, data, message, trace, audit) {
@@ -443,7 +437,7 @@ function repeat(api, data, message, trace, audit) {
     trace.step(`Взял из найденной операции получателя «${payee.name}», сумму ${formatMoney(-last.amount_minor)} и назначение «${last.description}»; реквизиты получателя — из справочника контрагентов.`);
     const draft = { account_id: data.accountId, counterparty_id: payee.id, obligation_id: null, document_ref: null, amount_minor: -last.amount_minor };
     const result = preparePayment(api, data, draft, last.description, trace, audit);
-    if (result.order) result.reply = `Основа — платёж ${dateText(last.booking_date)}${last.document_ref ? ` по документу ${last.document_ref}` : ''}.\n${result.reply}`;
+    if (result.order || trace.deferred) result.reply = `Основа — платёж ${dateText(last.booking_date)}${last.document_ref ? ` по документу ${last.document_ref}` : ''}.\n${result.reply}`;
     return result;
 }
 
@@ -462,8 +456,8 @@ const clarifications = {
     invalid_amount: () => ({ reply: 'Укажите сумму в белорусских рублях, например «5000 BYN».',
         reason: 'в запросе есть число без валюты: я не могу быть уверен, что это сумма в BYN.' }),
     unsupported_currency: () => ({ reply: 'Платежи доступны только в белорусских рублях (BYN).', reason: 'счета компании открыты только в BYN.' }),
-    single_payment: () => ({ reply: 'Пока я подготавливаю по одному платежу за раз. Укажите один счёт или одного получателя.',
-        reason: 'в запросе несколько документов или получателей, а каждый платёж нужно подтверждать отдельно.' }),
+    single_payment: () => ({ reply: 'Уточните каждый платёж. Например: «Оплати RENT-11 и оплати WOOD-1124».',
+        reason: 'в запросе не удалось однозначно определить, что оплатить.' }),
     what_if_no_amount: () => ({ reply: 'Какую сумму покупки смоделировать? Например: «Что если купить оборудование за 250 тысяч BYN?»',
         reason: 'без суммы покупки нельзя посчитать, как изменится остаток.' }),
 };
@@ -472,7 +466,7 @@ const menu = {
     lead: 'Вот что я умею. Нажмите, чтобы спросить:', choices: [
         { label: 'Баланс', prompt: 'Покажи баланс' }, { label: 'Хватит ли денег', prompt: 'Хватит ли денег до конца месяца?' },
         { label: 'Найти платёж', prompt: 'Найди последний платёж' }, { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' },
-        { label: 'Что если купить', prompt: 'Что если купить оборудование за 250 тысяч BYN?' },
+        { label: 'А что если?', prompt: purchaseExample },
         { label: 'Повторить платёж', prompt: 'Повтори последний платёж Демо Снабжение' }, { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
     ],
 };
@@ -486,6 +480,7 @@ function answerYesNo(api, accountId, action, trace, audit) {
         return { reply: 'Хорошо, отменил. Ничего не выполнял.' };
     }
     const orderId = lastDrafts.get(accountId);
+    if (Array.isArray(orderId)) return { reply: 'В запросе несколько черновиков. Выберите карточку нужного платежа для подтверждения или отмены.' };
     const data = orderId ? loadAccount(api, accountId, trace) : null;
     const order = data?.orders.find(({ id }) => id === orderId);
     if (!order || order.status !== 'draft') {
@@ -562,7 +557,7 @@ async function respond(api, accountId, message, intent, trace, audit) {
             return simple(financeAgent.free(data), financeCards.free(data));
         }
         case 'forecast': return forecast(data, trace);
-        case 'what_if': return whatIf(data, intent.amountMinor, trace);
+        case 'what_if': return whatIf(data, intent.text, trace);
         case 'search': return search(data, message, trace);
         case 'repeat': return repeat(api, data, message, trace, audit);
         case 'recurring': {
@@ -604,63 +599,141 @@ function auditText(audit) {
     'Полный журнал в формате JSON: GET /api/audit.'].join('\n');
 }
 
+async function answerCommand(api, accountId, message, audit, batch) {
+    let intent = batch ? batch.intent : localIntent(message);
+    if (intent?.action === 'why') return { reply: explain(traces.get(accountId)) };
+    if (intent?.action === 'audit') return { reply: auditText(audit) };
+    if (intent?.action === 'fault_on' || intent?.action === 'fault_off') {
+        if (intent.action === 'fault_off') Object.assign(faults, { read: false, send: false });
+        else faults[intent.target] = true;
+        audit?.log({ type: 'fault_mode', read: faults.read, send: faults.send });
+        return { reply: intent.action === 'fault_off' ? 'Режим сбоя выключен, банковское API снова отвечает.'
+            : intent.target === 'send' ? 'Режим сбоя отправки включён: чтение работает, но отправка подтверждённого платежа вернёт ошибку 500. Чтобы выключить, напишите «выключи сбой».'
+                : 'Режим сбоя включён: банковское API будет отвечать ошибкой 500. Чтобы выключить, напишите «выключи сбой».' };
+    }
+    let pending = batch ? null : pendings.get(accountId);
+    if (pending && Date.now() - pending.at > pendingLifetime) pending = null;
+    let question = message;
+    let joined = null;
+    if (!intent && pending) {
+        joined = continuation(pending, message);
+        if (joined) {
+            intent = joined;
+            question = `${pending.question} → ${message}`;
+        }
+    }
+    if (!batch) intent ??= await modelIntent(message);
+    const trace = createTrace(question, intent, accountId, audit, api);
+    if (batch) trace.deferPayments = true;
+    if (joined) trace.step(`Понял «${message}» как ответ на мой вопрос к запросу «${pending.question}» и объединил их.`);
+    let result;
+    try {
+        result = batch && (!intent || intent.action === 'unknown')
+            ? { reply: `Не распознал действие «${message}».` }
+            : await respond(api, accountId, message, intent, trace, audit);
+    } catch (error) {
+        const goal = understood[trace.intent] ?? 'выполнить запрос';
+        if (error instanceof ApiFailure) {
+            trace.reason = `банковский сервис ${error.api} ответил ошибкой 500 — это сбой на стороне банка, а не в вашем запросе.`;
+            trace.gaps.push(`Не получил данные (${error.label}), поэтому не смог ${goal}. По неполученным данным выводов не делаю.`);
+            trace.conclusion = 'запрос не выполнен, деньги не списывались, черновик не создавался.';
+            result = { reply: [`Банк временно не отвечает: при запросе «${error.label}» сервис вернул ошибку 500.`,
+                `Поэтому я не смог ${goal}. Ничего не отправлено и не списано.`,
+                'Что можно сделать: повторите запрос через минуту. Черновики и подготовленные платежи не потеряются.'].join('\n') };
+        } else if (error instanceof BankError) {
+            trace.reason = error.message;
+            result = { reply: error.message };
+        } else {
+            console.error(error);
+            trace.reason = 'внутренняя ошибка при обработке запроса.';
+            result = { reply: 'Не смог обработать запрос из-за внутренней ошибки. Ничего не отправлено. Попробуйте переформулировать запрос.' };
+        }
+    }
+    const remember = (answer) => {
+        traces.set(accountId, trace);
+        if (!batch && trace.pending) {
+            pendings.set(accountId, { ...trace.pending, question: joined ? pending.question : message, ask: answer.reply, at: Date.now() });
+        } else if (intent?.action !== 'yes') pendings.delete(accountId);
+        if (!batch && answer.order?.status === 'draft') lastDrafts.set(accountId, answer.order.id);
+        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent, question,
+            outcome: answer.order ? 'draft_awaiting_confirmation' : trace.reason ? 'clarification_or_refusal' : 'answered',
+            order_id: answer.order?.id ?? null, steps: trace.steps.length });
+    };
+    if (trace.deferred) {
+        batch.stage({ ...trace.deferred, trace, result, remember });
+        delete trace.deferred;
+    } else {
+        remember(result);
+    }
+    return result;
+}
+
+async function answerBatch(api, accountId, commands, audit) {
+    if (commands.length > 8) return { reply: 'Разделите запрос на сообщения до восьми действий в каждом.' };
+    const intents = await Promise.all(commands.map((command) => localIntent(command) ?? modelIntent(command)));
+    const payments = intents.filter((intent) => intent?.action === 'payment');
+    const sharedAmount = payments.length > 1 && payments.some(({ target }) => /(?:^|\s)(?:по\s+\d|на\s+общую\s+сумму)/u.test(target));
+    const ready = new Map();
+    const results = [];
+    for (const [index, command] of commands.entries()) {
+        const intent = intents[index];
+        if (intent?.action === 'yes' || intent?.action === 'no') {
+            results.push({ reply: 'Чтобы подтвердить или отменить черновик, откройте карточку нужного платежа.' });
+        } else if (sharedAmount && intent?.action === 'payment') {
+            results.push({ reply: `«${command}» — укажите сумму каждого платежа отдельно.` });
+        } else {
+            const result = await answerCommand(api, accountId, command, audit, { intent, stage: (item) => ready.set(index, item) });
+            results.push(result);
+        }
+    }
+
+    const seen = new Set();
+    function reject(index, item, reason) {
+        item.trace.reason = reason;
+        item.trace.conclusion = 'черновик не создан.';
+        results[index] = { reply: `«${commands[index]}» — ${reason}` };
+        item.remember(results[index]);
+        ready.delete(index);
+    }
+    for (const [index, item] of ready) {
+        const { draft } = item;
+        const key = draft.obligation_id ?? `${draft.counterparty_id}:${draft.amount_minor}`;
+        if (seen.has(key)) reject(index, item, 'этот платёж уже есть в запросе.');
+        seen.add(key);
+    }
+
+    let lead;
+    if (ready.size) {
+        let response;
+        const first = ready.values().next().value;
+        try {
+            response = first.trace.call('POST', '/payments/batch', 'создание черновиков',
+                ({ orders }) => `черновиков: ${orders.length}`, { account_id: accountId, payments: [...ready.values()].map(({ draft }) => draft) });
+        } catch (error) {
+            if (!(error instanceof ApiFailure || error instanceof BankError)) throw error;
+            lead = error instanceof ApiFailure ? 'Банк временно недоступен. Черновики не созданы.' : error.message;
+            for (const [index, item] of ready) reject(index, item, 'черновик не создан.');
+        }
+        if (response) {
+            const { orders, total, remaining } = response;
+            let position = 0;
+            for (const [index, item] of ready) {
+                const order = orders[position++];
+                item.trace.step(`Черновик ${order.id} создан банковским API в составе группы.`);
+                results[index] = item.finish(order, item.result);
+                item.remember(results[index]);
+            }
+            lastDrafts.set(accountId, orders.length === 1 ? orders[0].id : orders.map(({ id }) => id));
+            if (orders.length > 1) lead = `Поручения на ${formatMoney(total)}. После их оплаты на счёте останется ${formatMoney(remaining)}.`;
+        }
+    }
+    return { reply: [lead, ...results.map(({ reply }) => reply)].filter(Boolean).join('\n\n'), lead, results };
+}
+
 export const orchestratorAgent = {
     async answer(api, accountId, message, audit) {
-        let intent = localIntent(message);
-        if (intent?.action === 'why') return { reply: explain(traces.get(accountId)) };
-        if (intent?.action === 'audit') return { reply: auditText(audit) };
-        if (intent?.action === 'fault_on' || intent?.action === 'fault_off') {
-            if (intent.action === 'fault_off') Object.assign(faults, { read: false, send: false });
-            else faults[intent.target] = true;
-            audit?.log({ type: 'fault_mode', read: faults.read, send: faults.send });
-            return { reply: intent.action === 'fault_off' ? 'Режим сбоя выключен, банковское API снова отвечает.'
-                : intent.target === 'send' ? 'Режим сбоя отправки включён: чтение работает, но отправка подтверждённого платежа вернёт ошибку 500. Чтобы выключить, напишите «выключи сбой».'
-                    : 'Режим сбоя включён: банковское API будет отвечать ошибкой 500. Чтобы выключить, напишите «выключи сбой».' };
-        }
-        let pending = pendings.get(accountId);
-        if (pending && Date.now() - pending.at > pendingLifetime) pending = null;
-        let question = message;
-        let joined = null;
-        if (!intent && pending) {
-            joined = continuation(pending, message);
-            if (joined) {
-                intent = joined;
-                question = `${pending.question} → ${message}`;
-            }
-        }
-        intent ??= await modelIntent(message);
-        const trace = createTrace(question, intent, accountId, audit, api);
-        if (joined) trace.step(`Понял «${message}» как ответ на мой вопрос к запросу «${pending.question}» и объединил их.`);
-        let result;
-        try {
-            result = await respond(api, accountId, message, intent, trace, audit);
-        } catch (error) {
-            const goal = understood[trace.intent] ?? 'выполнить запрос';
-            if (error instanceof ApiFailure) {
-                trace.reason = `банковский сервис ${error.api} ответил ошибкой 500 — это сбой на стороне банка, а не в вашем запросе.`;
-                trace.gaps.push(`Не получил данные (${error.label}), поэтому не смог ${goal}. По неполученным данным выводов не делаю.`);
-                trace.conclusion = 'запрос не выполнен, деньги не списывались, черновик не создавался.';
-                result = { reply: [`Банк временно не отвечает: при запросе «${error.label}» сервис вернул ошибку 500.`,
-                    `Поэтому я не смог ${goal}. Ничего не отправлено и не списано.`,
-                    'Что можно сделать: повторите запрос через минуту. Черновики и подготовленные платежи не потеряются.'].join('\n') };
-            } else if (error instanceof BankError) {
-                trace.reason = error.message;
-                result = { reply: error.message };
-            } else {
-                console.error(error);
-                trace.reason = 'внутренняя ошибка при обработке запроса.';
-                result = { reply: 'Не смог обработать запрос из-за внутренней ошибки. Ничего не отправлено. Попробуйте переформулировать запрос.' };
-            }
-        }
-        traces.set(accountId, trace);
-        // Only a question the agent just asked stays open; any other answer closes it.
-        if (trace.pending) pendings.set(accountId, { ...trace.pending, question: joined ? pending.question : message, ask: result.reply, at: Date.now() });
-        else if (intent?.action !== 'yes') pendings.delete(accountId);
-        if (result.order?.status === 'draft') lastDrafts.set(accountId, result.order.id);
-        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent, question,
-            outcome: result.order ? 'draft_awaiting_confirmation' : trace.reason ? 'clarification_or_refusal' : 'answered',
-            order_id: result.order?.id ?? null, steps: trace.steps.length });
-        return result;
+        const commands = splitCommands(normalize(message));
+        return commands.length > 1 ? answerBatch(api, accountId, commands, audit) : answerCommand(api, accountId, message, audit);
     },
     // A confirmation happens outside the chat, but "почему?" afterwards must cover it too.
     noteConfirmation(order, { method, booked, failure }) {

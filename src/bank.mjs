@@ -4,6 +4,7 @@ import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { addDemoData } from './demo-data.mjs';
+import { formatMoney } from '../public/money.js';
 import { migrateBank } from './migrate-bank.mjs';
 import { createPushStore } from './push-reminders.mjs';
 
@@ -148,6 +149,26 @@ export function openBank() {
         return decorate(orderById.get(company.id, id));
     }
 
+    function draftPayments(accountId, drafts) {
+        if (drafts.some(({ account_id }) => account_id !== accountId)) {
+            throw new BankError('Поручения должны относиться к выбранному счёту.');
+        }
+        db.exec('BEGIN IMMEDIATE');
+        try {
+            const available = account(accountId).available_balance_minor;
+            const total = drafts.reduce((sum, { amount_minor }) => sum + amount_minor, 0);
+            if (total > available) {
+                throw new BankError(`На все платежи нужно ${formatMoney(total)}, а доступно ${formatMoney(available)}. Выберите, какие платежи подготовить.`, 409);
+            }
+            const orders = drafts.map(draftPayment);
+            db.exec('COMMIT');
+            return { orders, total, remaining: available - total };
+        } catch (error) {
+            db.exec('ROLLBACK');
+            throw error;
+        }
+    }
+
     function confirm(id) {
         db.exec('BEGIN IMMEDIATE');
         try {
@@ -197,7 +218,7 @@ export function openBank() {
                 payees: payees.all(company.id),
             };
         },
-        inspect, draftPayment, confirm,
+        inspect, draftPayment, draftPayments, confirm,
         // Demo clock: the sandbox lives on the company's business date. Going back does not undo what already happened.
         setBusinessDate(date) {
             if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
