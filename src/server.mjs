@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -10,6 +11,7 @@ import { createBankApi } from './bank-api.mjs';
 import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
 import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
+import { privateDemoEnabled } from './ai-privacy.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
 import { transcribe, voiceKey } from './voice.mjs';
@@ -17,6 +19,23 @@ import { transcribe, voiceKey } from './voice.mjs';
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
 const lan = process.env.FINPILOT_LAN === '1';
+const privateDemo = privateDemoEnabled();
+const configuredOrigin = process.env.FINPILOT_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL;
+if (privateDemo && (configuredOrigin || process.env.RENDER === 'true')) {
+    throw new Error('Локальное демо запускается на своём компьютере. Уберите настройки публичного сервера.');
+}
+const publicUrl = configuredOrigin ? new URL(configuredOrigin) : null;
+const accessToken = process.env.FINPILOT_ACCESS_TOKEN?.trim();
+if (process.env.RENDER === 'true' && !publicUrl) {
+    throw new Error('Для Render требуется публичный HTTPS-адрес.');
+}
+if (publicUrl && (publicUrl.protocol !== 'https:' ||
+    ![publicUrl.origin, publicUrl.origin + '/'].includes(configuredOrigin) ||
+    !/^[!-~]{32,128}$/.test(accessToken ?? ''))) {
+    throw new Error('Для публичного сервера задайте HTTPS origin и случайный FINPILOT_ACCESS_TOKEN длиной 32–128 символов.');
+}
+const hash = (value) => createHash('sha256').update(value).digest();
+const accessHash = publicUrl ? hash(`Bearer ${accessToken}`) : null;
 const localHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 // An IP literal cannot be a rebinding domain, so LAN mode accepts only those besides localhost.
 const lanHost = new RegExp(`^\\d{1,3}(?:\\.\\d{1,3}){3}:${port}$`);
@@ -42,7 +61,7 @@ const withSchedule = (data) => {
     const scheduled = autopay.scheduledOrders(data.accountId);
     return data.orders.map((order) => scheduled.has(order.id) ? { ...order, status: 'scheduled', scheduled_date: scheduled.get(order.id) } : order);
 };
-const sendReminders = startPushReminders(bank);
+const sendReminders = privateDemo ? null : startPushReminders(bank);
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -85,14 +104,22 @@ async function input(request) {
 const server = createServer(async (request, response) => {
     try {
         const { host, origin } = request.headers;
-        const mobileWeb = mobileWebOrigins.has(origin);
+        if (request.method === 'GET' && request.url === '/healthz') {
+            send(response, 200, { ok: true });
+            return;
+        }
+        const mobileWeb = !publicUrl && mobileWebOrigins.has(origin);
         if (mobileWeb) response.setHeader('Access-Control-Allow-Origin', origin);
         response.setHeader('Vary', 'Origin');
-        if (!allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
-        const url = new URL(request.url, `http://${host}`);
+        if (publicUrl ? host !== publicUrl.host : !allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
+        const requestOrigin = publicUrl?.origin ?? `http://${host}`;
+        const url = new URL(request.url, requestOrigin);
         const { pathname } = url;
-        if (pathname === '/api/voice/status' || pathname === '/api/voice/transcribe') {
+        if (!publicUrl && (pathname === '/api/voice/status' || pathname === '/api/voice/transcribe')) {
             response.once('finish', () => console.log(`[Voice] ${request.method} ${pathname}: HTTP ${response.statusCode}`));
+        }
+        if (accessHash && !timingSafeEqual(accessHash, hash(request.headers.authorization ?? ''))) {
+            throw new BankError('Введите код доступа к ФинПилоту.', 401);
         }
         if (request.method === 'OPTIONS' && mobileWeb) {
             response.writeHead(204, { ...headers, 'Access-Control-Allow-Methods': 'GET, POST',
@@ -100,16 +127,17 @@ const server = createServer(async (request, response) => {
             response.end();
             return;
         }
-        if (request.method === 'POST' && origin && origin !== `http://${host}` && !mobileWeb) {
+        if (request.method === 'POST' && origin && origin !== requestOrigin && !mobileWeb) {
             throw new BankError('Запрос должен быть отправлен из приложения.', 403);
         }
         if (request.method === 'GET' && assets.has(pathname)) {
             const [file, type] = assets.get(pathname);
             send(response, 200, await readFile(new URL(`../public/${file}`, import.meta.url)), type);
         } else if (request.method === 'GET' && pathname === '/api/reminders') {
-            send(response, 200, { publicKey: bank.push.keys.publicKey,
+            send(response, 200, { publicKey: sendReminders ? bank.push.keys.publicKey : null,
                 events: listReminders(bank).map((event) => ({ ...event, notification: notificationPayload(event) })) });
         } else if (request.method === 'POST' && pathname === '/api/reminders/subscribe') {
+            if (!sendReminders) throw new BankError('В локальном демо фоновые веб-уведомления отключены.', 503);
             const subscription = pushSubscription(await input(request));
             if (!subscription) throw new BankError('Этот браузер не поддерживает фоновую подписку.');
             bank.push.add(subscription);
@@ -257,7 +285,11 @@ const server = createServer(async (request, response) => {
     }
 });
 
-server.listen(port, lan ? '0.0.0.0' : '127.0.0.1', () => {
+server.listen(port, lan || publicUrl ? '0.0.0.0' : '127.0.0.1', () => {
+    if (publicUrl) {
+        console.log(`ФинПилот · Public: ${publicUrl.origin}`);
+        return;
+    }
     console.log(`ФинПилот · Local: http://127.0.0.1:${port}`);
     if (!lan) return;
     for (const address of Object.values(networkInterfaces()).flat()) {

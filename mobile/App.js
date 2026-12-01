@@ -3,8 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { api, post } from './src/api';
+import { api, hosted, post } from './src/api';
 import ConfirmSheet from './src/ConfirmSheet';
+import HostedAccess from './src/HostedAccess';
 import { dateLabel, formatMoney } from './src/format';
 import { notify } from './src/notifications';
 import Assistant from './src/screens/Assistant';
@@ -28,7 +29,7 @@ export default function App() {
     return (
         <SafeAreaProvider>
             <ThemeProvider>
-                <Main />
+                {hosted ? <HostedAccess><Main /></HostedAccess> : <Main />}
             </ThemeProvider>
         </SafeAreaProvider>
     );

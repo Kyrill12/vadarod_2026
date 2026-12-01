@@ -2,7 +2,13 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 
 const PORT = 4173;
+export const hosted = process.env.EXPO_PUBLIC_HOSTED === '1';
 const configuredBase = process.env.EXPO_PUBLIC_API_URL?.trim().replace(/\/$/, '');
+let accessToken;
+
+export function setAccessToken(token) {
+    accessToken = token;
+}
 
 // The simulator shares the Mac's localhost; a real phone reaches the server by the computer's address,
 // which Expo already knows because the phone loaded the app from it.
@@ -19,12 +25,15 @@ async function request(url, options, timeout) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
     try {
-        const response = await fetch(url, { ...options, signal: controller.signal });
-        const result = await response.json().catch(() => ({}));
+        const headers = { ...options?.headers };
+        if (hosted && accessToken) headers.Authorization = `Bearer ${accessToken}`;
+        const response = await fetch(url, { ...options, headers, signal: controller.signal });
+        const result = await response.json().catch(() => null);
         if (!response.ok) {
-            throw Object.assign(new Error(result.error ?? 'Не удалось выполнить запрос.'), { status: response.status, code: result.code });
+            throw Object.assign(new Error(result?.error ?? 'Не удалось выполнить запрос.'), { status: response.status, code: result?.code });
         }
-        return result;
+        if (hosted && !result) throw new Error('Сервер пока не готов. Попробуйте ещё раз.');
+        return result ?? {};
     } finally {
         clearTimeout(timer);
     }
@@ -47,6 +56,12 @@ async function resolveBase(path) {
 export async function api(path, options) {
     const voiceUpload = path === '/api/voice/transcribe';
     const timeout = voiceUpload ? 25000 : 15000;
+    if (hosted) {
+        if (!configuredBase || !/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(configuredBase)) {
+            throw new Error('В сборке отсутствует HTTPS-адрес сервера ФинПилота.');
+        }
+        return request(`${configuredBase}${path}`, options, path.startsWith('/api/dashboard') ? 75000 : timeout);
+    }
     if (!baseUrl) {
         if (options?.method && options.method !== 'GET') await resolveBase('/api/dashboard');
         else return resolveBase(path);

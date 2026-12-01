@@ -4,6 +4,7 @@ import { dateText, financeAgent, financeCards, signedMoney } from './finance-age
 import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agent.mjs';
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
+import { cloudAiAllowed } from './ai-privacy.mjs';
 import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
 import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
@@ -76,6 +77,7 @@ function localIntent(message) {
 }
 
 async function modelIntent(message) {
+    if (!cloudAiAllowed()) return null;
     const aiaiKey = process.env.AIAI_API_KEY?.trim();
     const apiKey = aiaiKey || process.env.OPENAI_API_KEY?.trim();
     if (!apiKey) return null;
@@ -102,7 +104,7 @@ async function modelIntent(message) {
 
     try {
         const response = await fetch(endpoint, {
-            method: 'POST', signal: AbortSignal.timeout(8000),
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(8000),
             headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
@@ -178,13 +180,13 @@ function createTrace(question, intent, accountId, audit, api) {
         } catch (error) {
             if (!(error instanceof BankError)) throw error;
             trace.steps.push(`[API] ${endpoint} — ${label}: HTTP ${error.status} ${error.code ?? ''}`.trim());
-            audit?.log({ type: 'api_call', api: endpoint, account_id: accountId, status: error.status, code: error.code ?? null, message: error.message });
+            audit?.log({ type: 'api_call', api: endpoint.split('?')[0], account_id: accountId, status: error.status, code: error.code ?? null });
             if (error.status >= 500) throw new ApiFailure(endpoint, label);
             throw error;
         }
         const said = summary(result);
         trace.steps.push(`[API] ${endpoint} — ${label}: ${said}`);
-        audit?.log({ type: 'api_call', api: endpoint, account_id: accountId, status: body ? 201 : 200, result: said });
+        audit?.log({ type: 'api_call', api: endpoint.split('?')[0], account_id: accountId, status: body ? 201 : 200, result: said });
         return result;
     };
     trace.step = (text) => trace.steps.push(text);
@@ -655,7 +657,7 @@ async function answerCommand(api, accountId, message, audit, batch) {
             pendings.set(accountId, { ...trace.pending, question: joined ? pending.question : message, ask: answer.reply, at: Date.now() });
         } else if (intent?.action !== 'yes') pendings.delete(accountId);
         if (!batch && answer.order?.status === 'draft') lastDrafts.set(accountId, answer.order.id);
-        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent, question,
+        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent,
             outcome: answer.order ? 'draft_awaiting_confirmation' : trace.reason ? 'clarification_or_refusal' : 'answered',
             order_id: answer.order?.id ?? null, steps: trace.steps.length });
     };

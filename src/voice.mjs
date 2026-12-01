@@ -1,9 +1,13 @@
 import { BankError } from './bank.mjs';
+import { cloudAiAllowed } from './ai-privacy.mjs';
 
 const maxUploadBytes = 1024 * 1024;
 const maxJsonBytes = 4 * Math.ceil(maxUploadBytes / 3) + 32;
 
 export function voiceKey() {
+    if (!cloudAiAllowed()) {
+        throw new BankError('В локальном режиме облачное распознавание отключено. Введите команду текстом.', 503);
+    }
     const apiKey = process.env.AIAI_API_KEY?.trim();
     if (!apiKey) throw new BankError('Для голосового ввода настройте AIAI_API_KEY на сервере.', 503);
     return apiKey;
@@ -55,7 +59,7 @@ export async function transcribe(request) {
     let message;
     try {
         const result = await fetch('https://api.aiai.by/v1/audio/transcriptions', {
-            method: 'POST', headers: { Authorization: `Bearer ${apiKey}` },
+            method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${apiKey}` },
             body, signal: AbortSignal.timeout(12000),
         });
         if (!result.ok) {
