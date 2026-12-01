@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, post } from './src/api';
+import ConfirmSheet from './src/ConfirmSheet';
 import { dateLabel } from './src/format';
 import Assistant from './src/screens/Assistant';
 import CalendarScreen from './src/screens/CalendarScreen';
@@ -39,6 +40,7 @@ function Main() {
     const [refreshing, setRefreshing] = useState(false);
     const [messages, setMessages] = useState([greeting]);
     const [pending, setPending] = useState(false);
+    const [confirming, setConfirming] = useState(null);
     const nextId = useRef(0);
     const requested = useRef(accountId);
 
@@ -79,11 +81,24 @@ function Main() {
         }
     }
 
+    const showOrder = (updated) => setMessages((list) => list.map((message) => message.order?.id === updated.id ? { ...message, order: updated } : message));
+
+    async function confirmed(updated) {
+        setConfirming(null);
+        showOrder(updated);
+        say('assistant', 'Платёж подтверждён и проведён. Баланс и выписка обновлены.');
+        await refresh(data.accountId);
+    }
+
     async function orderAction(order, action) {
+        // Confirmation needs an SMS code or a signature, collected in its own sheet.
+        if (action === 'confirm') {
+            setConfirming(order);
+            return;
+        }
         try {
-            const updated = await post(`/api/orders/${encodeURIComponent(order.id)}/${action}`);
-            setMessages((list) => list.map((message) => message.order?.id === order.id ? { ...message, order: updated } : message));
-            say('assistant', action === 'confirm' ? 'Тестовый платёж проведён. Баланс и выписка обновлены.' : 'Черновик отменён.');
+            showOrder(await post(`/api/orders/${encodeURIComponent(order.id)}/${action}`));
+            say('assistant', 'Черновик отменён.');
         } catch (problem) {
             setMessages((list) => list.map((message) => message.order?.id === order.id
                 ? { ...message, order: { ...message.order, error: problem.message } } : message));
@@ -169,6 +184,9 @@ function Main() {
                     );
                 })}
             </View>
+            {confirming ? (
+                <ConfirmSheet order={confirming} accountId={confirming.account_id} onClose={() => setConfirming(null)} onDone={confirmed} />
+            ) : null}
         </View>
     );
 }

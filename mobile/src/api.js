@@ -20,7 +20,9 @@ async function request(url, options, timeout) {
     try {
         const response = await fetch(url, { ...options, signal: controller.signal });
         const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw Object.assign(new Error(result.error ?? 'Не удалось выполнить запрос.'), { status: response.status });
+        if (!response.ok) {
+            throw Object.assign(new Error(result.error ?? 'Не удалось выполнить запрос.'), { status: response.status, code: result.code });
+        }
         return result;
     } finally {
         clearTimeout(timer);

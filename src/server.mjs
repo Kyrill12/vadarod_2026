@@ -1,7 +1,10 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BankError, openBank } from './bank.mjs';
+import { createConfirmations } from './confirmations.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
@@ -16,6 +19,10 @@ const allowedHost = (host) => localHosts.has(host) || (lan && lanHost.test(host 
 // Expo's web preview serves the mobile app from its own dev server on this computer.
 const mobileWebOrigins = new Set(['http://localhost:8081', 'http://127.0.0.1:8081']);
 const bank = openBank();
+// Bound phones live next to the bank database, so a fresh database also starts with no trusted devices.
+const confirmations = createConfirmations(process.env.FINPILOT_DB
+    ? join(dirname(resolve(process.env.FINPILOT_DB)), 'devices.json')
+    : fileURLToPath(new URL('../.local/devices.json', import.meta.url)));
 const sendReminders = startPushReminders(bank);
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -100,9 +107,27 @@ const server = createServer(async (request, response) => {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
             send(response, 200, await orchestratorAgent.answer(bank, accountId, message.trim()));
-        } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/(confirm|cancel)$/i.test(pathname)) {
+        } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/cancel$/i.test(pathname)) {
+            send(response, 200, bank.cancel(pathname.split('/')[3]));
+        } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/(confirm|sms|challenge)$/i.test(pathname)) {
             const [, , , id, action] = pathname.split('/');
-            send(response, 200, action === 'confirm' ? bank.confirm(id) : bank.cancel(id));
+            const body = await input(request) ?? {};
+            if (typeof body.accountId !== 'string') throw new BankError('Не указан счёт поручения.');
+            const order = bank.snapshot(body.accountId).orders.find((entry) => entry.id === id);
+            if (!order) throw new BankError('Платёжное поручение не найдено.', 404);
+            if (action === 'sms') send(response, 200, confirmations.sms(order));
+            else if (action === 'challenge') send(response, 200, confirmations.challenge(order));
+            else {
+                // Money moves only with an SMS code or a signature from a bound device.
+                confirmations.check(order, body);
+                send(response, 200, bank.confirm(id));
+            }
+        } else if (request.method === 'POST' && pathname === '/api/devices/register') {
+            send(response, 200, confirmations.registerDevice(await input(request) ?? {}));
+        } else if (request.method === 'POST' && pathname === '/api/devices/verify') {
+            send(response, 200, confirmations.verifyDevice(await input(request) ?? {}));
+        } else if (request.method === 'GET' && /^\/api\/devices\/[a-z0-9-]+$/i.test(pathname)) {
+            send(response, 200, confirmations.deviceStatus(pathname.split('/')[3]));
         } else if (request.method === 'GET' && pathname === '/favicon.ico') {
             send(response, 204, '', 'image/x-icon');
         } else {
@@ -110,7 +135,7 @@ const server = createServer(async (request, response) => {
         }
     } catch (error) {
         if (!(error instanceof BankError)) console.error(error);
-        send(response, error.status ?? 500, { error: error.status ? error.message : 'Не удалось выполнить запрос.' });
+        send(response, error.status ?? 500, { error: error.status ? error.message : 'Не удалось выполнить запрос.', ...(error instanceof BankError && error.code && { code: error.code }) });
     }
 });
 

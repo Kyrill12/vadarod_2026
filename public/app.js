@@ -83,7 +83,7 @@ function orderCard(order) {
     const key = escape(order.id);
     const warnings = (order.warnings ?? []).map((warning) => `<p class="warning">${escape(warning)}</p>`).join('');
     const actions = order.status === 'draft' ? `<div class="order-actions">
-      ${order.blocked ? '' : `<button type="button" class="action-button" data-confirm="${key}">Подтвердить платёж</button>`}
+      ${order.blocked ? '' : `<button type="button" class="action-button" data-confirm="${key}" data-account="${escape(order.account_id)}">Подтвердить по SMS</button>`}
       <button type="button" class="text-button" data-cancel="${key}">Отменить</button></div>` : '';
     return `<article class="order-card" data-order="${key}"><h3>${money(order.amount_minor)} · ${escape(order.counterparty_name)}</h3>
       <p>${orderStatuses[order.status]}${order.document_ref ? ` · ${escape(order.document_ref)}` : ''}</p>${warnings}${actions}</article>`;
@@ -290,14 +290,40 @@ async function sendMessage(message) {
     if (view === 'payments') refresh().catch(showDashboardError);
 }
 
-async function updateOrder(button, action, orderId) {
+// The server moves money only with a code from SMS; in the sandbox the SMS text comes back and is shown in the card.
+async function requestCode(button, orderId, orderAccount) {
+    button.disabled = true;
+    const card = button.closest('.order-card');
+    try {
+        const { sms } = await api(`/api/orders/${encodeURIComponent(orderId)}/sms`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accountId: orderAccount }),
+        });
+        card.querySelector('.sms-box')?.remove();
+        card.querySelector('.order-actions').insertAdjacentHTML('beforebegin', `<div class="sms-box">
+          <p class="sms-message"><small>SMS · ${escape(sms.to)}</small>${escape(sms.text)}</p>
+          <form class="code-form" data-code="${escape(orderId)}" data-account="${escape(orderAccount)}">
+            <label class="sr-only" for="code-${escape(orderId)}">Код из SMS</label>
+            <input id="code-${escape(orderId)}" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="\\d{6}" placeholder="Код из SMS" required>
+            <button type="submit" class="action-button">Подтвердить</button></form></div>`);
+        card.querySelector('.code-form input').focus();
+        button.textContent = 'Отправить код ещё раз';
+        button.className = 'text-button';
+    } catch (error) {
+        appendMessage(error.message, 'assistant');
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function updateOrder(button, action, orderId, body) {
     button.disabled = true;
     try {
-        const order = await api(`/api/orders/${encodeURIComponent(orderId)}/${action}`, { method: 'POST' });
+        const order = await api(`/api/orders/${encodeURIComponent(orderId)}/${action}`, body
+            ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method: 'POST' });
         document.querySelectorAll('[data-order]').forEach((card) => {
             if (card.dataset.order === orderId) card.outerHTML = orderCard(order);
         });
-        const message = action === 'confirm' ? 'Тестовый платёж проведён. Баланс и выписка обновлены.' : 'Черновик отменён.';
+        const message = action === 'confirm' ? 'Платёж подтверждён кодом из SMS и проведён. Баланс и выписка обновлены.' : 'Черновик отменён.';
         appendMessage(message, 'assistant');
         await refresh();
         void reminders.refresh();
@@ -340,11 +366,18 @@ document.addEventListener('click', (event) => {
         if (button.closest('#main-panel')) location.hash = 'assistant';
         sendMessage(button.dataset.prompt);
     }
-    if (button.dataset.confirm) updateOrder(button, 'confirm', button.dataset.confirm);
+    if (button.dataset.confirm) requestCode(button, button.dataset.confirm, button.dataset.account);
     if (button.dataset.cancel) updateOrder(button, 'cancel', button.dataset.cancel);
     if (button.dataset.date) selectCalendarDay(button.dataset.date, '[aria-pressed="true"][data-date]');
     if (button.dataset.month) selectCalendarDay(moveMonth(calendarDay, Number(button.dataset.month)), `[data-month="${button.dataset.month}"]`);
     if (button.hasAttribute('data-calendar-today')) selectCalendarDay(dashboard.company.business_date, '[data-calendar-today]');
+});
+document.addEventListener('submit', (event) => {
+    const form = event.target.closest('.code-form');
+    if (!form) return;
+    event.preventDefault();
+    updateOrder(form.querySelector('button'), 'confirm', form.dataset.code,
+        { accountId: form.dataset.account, method: 'sms', code: form.elements.code.value.trim() });
 });
 content.addEventListener('keydown', (event) => {
     const date = event.target.dataset.date;
