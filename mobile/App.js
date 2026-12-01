@@ -99,7 +99,22 @@ function Main() {
         say('user', message);
         const waiting = say('assistant', 'Готовлю ответ…');
         try {
-            const { reply, order, card } = await post('/api/chat', { message, accountId: data.accountId });
+            const { reply, order, card, lead, results } = await post('/api/chat', { message, accountId: data.accountId });
+            if (results?.length) {
+                const answers = results.map((result, index) => ({
+                    id: `${waiting}-${index}`, sender: 'assistant', text: result.card?.lead ?? result.reply,
+                    order: result.order, card: result.card,
+                }));
+                if (lead) answers.unshift({ id: waiting, sender: 'assistant', text: lead });
+                setMessages((list) => list.flatMap((item) => item.id === waiting ? answers : [item]));
+                if (voice && results.some((result) => result.order)) {
+                    return [lead, ...results.map((result) => result.order
+                        ? `Подготовлен черновик для получателя «${result.order.counterparty_name}» на ${formatMoney(result.order.amount_minor)}.`
+                        : result.reply), 'Проверьте и подтвердите платежи после остановки.']
+                        .filter(Boolean).join(' ').replaceAll('BYN', 'белорусских рублей');
+                }
+                return reply;
+            }
             patchMessage(waiting, { text: card?.lead ?? reply, order, card });
             if (voice && order) {
                 const amount = formatMoney(order.amount_minor).replace('BYN', 'белорусских рублей');
@@ -273,7 +288,7 @@ function Main() {
                 </View>
                 <Pressable style={[styles.assistantButton, tab === 'assistant' && styles.assistantActive]} onPress={() => setTab('assistant')}
                     accessibilityRole="tab" accessibilityLabel="Помощник" accessibilityState={{ selected: tab === 'assistant' }}>
-                    <Feather name="mic" size={24} color={colors.onLime} />
+                    <Feather name="message-circle" size={24} color={colors.onLime} />
                 </Pressable>
             </View>
             {confirming ? (

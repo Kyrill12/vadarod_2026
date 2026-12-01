@@ -19,6 +19,7 @@ const VoiceCommand = lazy(async () => {
 });
 
 const prompts = [
+    ['А что если?', 'А что если сегодня купить оборудование за 250 000 BYN и оставить резерв 100 000 BYN?'],
     ['Баланс', 'Покажи баланс'],
     ['Свободные деньги', 'Сколько я могу потратить?'],
     ['Счета к оплате', 'Какие счета к оплате?'],
@@ -98,7 +99,7 @@ const useStyles = themed((colors) => ({
     chip: { borderRadius: 999, borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.surface, paddingHorizontal: 14, paddingVertical: 9 },
     chipText: { color: colors.ink, fontWeight: '600', fontSize: 13 },
     composer: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, alignItems: 'center' },
-    input: { flex: 1, minHeight: 46, borderRadius: 999, borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.field, paddingHorizontal: 18, paddingHorizontal: 14, fontSize: 16, color: colors.ink },
+    input: { flex: 1, minHeight: 46, borderRadius: 999, borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.field, paddingHorizontal: 14, fontSize: 16, color: colors.ink },
     send: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
     note: { color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: 6 },
 }));
