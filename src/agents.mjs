@@ -1,32 +1,13 @@
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
+import { financeAgent } from './finance-agent.mjs';
+
+export { financeAgent };
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
 const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
 const labels = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик', logistics: 'логистик', tax: 'налог' };
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
-
-export const financeAgent = {
-    snapshot(bank, accountId) {
-        return bank.snapshot(accountId);
-    },
-    balance(data) {
-        const account = data.accounts.find(({ id }) => id === data.accountId);
-        return `На счёте «${account.name}» доступно ${formatMoney(account.available_balance_minor)}.` +
-            (account.held_minor ? ` Банк удерживает ${formatMoney(account.held_minor)}.` : '');
-    },
-    bills(data) {
-        const bills = data.bills.filter(unpaid);
-        return bills.length ? ['К оплате:', ...bills.map((bill) =>
-            `• ${bill.document_ref} · ${bill.counterparty_name} · ${formatMoney(bill.amount_minor - bill.settled_minor)} · до ${bill.due_date.split('-').reverse().join('.')}`,
-        )].join('\n') : 'На этом счёте нет открытых обязательств.';
-    },
-    history(data) {
-        return data.transactions.length ? ['Последние операции:', ...data.transactions.slice(0, 4).map((transaction) =>
-            `• ${transaction.description} · ${formatMoney(transaction.amount_minor)}${transaction.status === 'booked' ? '' : ' · ' + (transaction.status === 'pending' ? 'в обработке' : 'отменена')}`,
-        )].join('\n') : 'По этому счёту пока нет операций.';
-    },
-};
 
 export const analyticsAgent = {
     summary(data) {
@@ -93,8 +74,12 @@ function localIntent(message) {
         const amountMinor = amount ? Math.round(Number(`${amount[1].replace(/\s/g, '')}.${amount[2] ?? '0'}`) * (amount[3].startsWith('тыс') ? 100_000 : 100)) : null;
         return { action: 'payment', target, amountMinor };
     }
+    if (/свободн|(?:могу|можно|сможем)\s+(?:по)?тратить/u.test(text)) return { action: 'free' };
     if (/баланс|остаток|сколько денег/u.test(text)) return { action: 'balance' };
     if (/выписк|истори|операци/u.test(text)) return { action: 'history' };
+    if (/кто\s+(?:нам\s+)?должен|дебитор|ожида[а-я]*\s+поступ|поступлени[а-я]*\s+ожида|ждем\s+(?:денег|оплат)/u.test(text)) {
+        return { action: 'receivables' };
+    }
     if (/расход|поступ|итог|оборот/u.test(text)) return { action: 'summary' };
     if (/обязательств|счета|к оплате|что оплатить/u.test(text)) return { action: 'bills' };
     return null;
@@ -112,7 +97,7 @@ async function modelIntent(message) {
                 input: message,
                 text: { format: { type: 'json_schema', name: 'chat_intent', strict: true, schema: {
                     type: 'object', additionalProperties: false, required: ['action'],
-                    properties: { action: { type: 'string', enum: ['balance', 'history', 'summary', 'bills', 'unknown'] } },
+                    properties: { action: { type: 'string', enum: ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'unknown'] } },
                 } } },
             }),
         });
@@ -131,6 +116,8 @@ export const orchestratorAgent = {
         const intent = localIntent(message) ?? await modelIntent(message);
         switch (intent?.action) {
             case 'balance': return { reply: financeAgent.balance(data) };
+            case 'free': return { reply: financeAgent.free(data) };
+            case 'receivables': return { reply: financeAgent.receivables(data) };
             case 'history': return { reply: financeAgent.history(data) };
             case 'bills': return { reply: financeAgent.bills(data) };
             case 'summary': return { reply: analyticsAgent.describe(data) };
@@ -149,7 +136,7 @@ export const orchestratorAgent = {
                     return { reply: error.message };
                 }
             }
-            default: return { reply: 'Могу показать баланс, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».' };
+            default: return { reply: 'Могу показать баланс, свободные деньги, ожидаемые поступления, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».' };
         }
     },
 };

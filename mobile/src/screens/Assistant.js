@@ -1,0 +1,82 @@
+import Feather from '@expo/vector-icons/Feather';
+import { useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { OrderCard, colors } from '../ui';
+
+const prompts = [
+    ['Баланс', 'Покажи баланс'],
+    ['Свободные деньги', 'Сколько я могу потратить?'],
+    ['Счета к оплате', 'Какие счета к оплате?'],
+    ['Поступления', 'Какие поступления ожидаются?'],
+    ['Оплатить аренду', 'Оплати RENT-11'],
+];
+
+export default function Assistant({ account, messages, pending, onSend, onOrderAction }) {
+    const [text, setText] = useState('');
+    const list = useRef(null);
+
+    function submit(value = text) {
+        const message = value.trim();
+        if (!message || pending) return;
+        setText('');
+        onSend(message);
+    }
+
+    return (
+        <View style={styles.screen}>
+            <ScrollView ref={list} style={styles.list} contentContainerStyle={styles.listContent}
+                onContentSizeChange={() => list.current?.scrollToEnd({ animated: true })} keyboardShouldPersistTaps="handled">
+                <Text style={styles.context}>Счёт: {account.name}</Text>
+                {messages.map((message) => (
+                    <View key={message.id} style={message.sender === 'user' ? styles.userWrap : styles.botWrap}>
+                        <View style={[styles.bubble, message.sender === 'user' ? styles.user : styles.bot]}>
+                            <Text style={message.sender === 'user' ? styles.userText : styles.botText}>{message.text}</Text>
+                        </View>
+                        {message.order ? <OrderCard order={message.order} onAction={onOrderAction} /> : null}
+                    </View>
+                ))}
+            </ScrollView>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.prompts}
+                contentContainerStyle={styles.promptsContent} keyboardShouldPersistTaps="handled">
+                {prompts.map(([label, prompt]) => (
+                    <Pressable key={label} style={({ pressed }) => [styles.chip, pressed && { opacity: 0.6 }]}
+                        onPress={() => submit(prompt)} disabled={pending}>
+                        <Text style={styles.chipText}>{label}</Text>
+                    </Pressable>
+                ))}
+            </ScrollView>
+            <View style={styles.composer}>
+                <TextInput style={styles.input} value={text} onChangeText={setText} placeholder="Напишите сообщение…"
+                    placeholderTextColor={colors.muted} maxLength={800} returnKeyType="send" onSubmitEditing={() => submit()}
+                    submitBehavior="submit" />
+                <Pressable style={[styles.send, (!text.trim() || pending) && { opacity: 0.4 }]} onPress={() => submit()}
+                    disabled={!text.trim() || pending} accessibilityLabel="Отправить сообщение">
+                    <Feather name="send" size={20} color={colors.deep} />
+                </Pressable>
+            </View>
+            <Text style={styles.note}>Платежи проводятся в песочнице.</Text>
+        </View>
+    );
+}
+
+const styles = StyleSheet.create({
+    screen: { flex: 1 },
+    list: { flex: 1 },
+    listContent: { padding: 16, gap: 10 },
+    context: { alignSelf: 'center', color: colors.muted, fontSize: 12, marginBottom: 4 },
+    botWrap: { alignItems: 'stretch' },
+    userWrap: { alignItems: 'flex-end' },
+    bubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, maxWidth: '88%' },
+    bot: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, alignSelf: 'flex-start' },
+    user: { backgroundColor: colors.deep },
+    botText: { color: colors.ink, fontSize: 15, lineHeight: 21 },
+    userText: { color: colors.white, fontSize: 15, lineHeight: 21 },
+    prompts: { flexGrow: 0 },
+    promptsContent: { paddingHorizontal: 16, gap: 8, paddingBottom: 8 },
+    chip: { borderRadius: 999, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, paddingHorizontal: 14, paddingVertical: 8 },
+    chipText: { color: colors.ink, fontWeight: '600', fontSize: 13 },
+    composer: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, alignItems: 'center' },
+    input: { flex: 1, minHeight: 46, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, paddingHorizontal: 14, fontSize: 16, color: colors.ink },
+    send: { width: 46, height: 46, borderRadius: 14, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center' },
+    note: { color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: 6 },
+});

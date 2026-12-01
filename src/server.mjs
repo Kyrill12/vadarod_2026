@@ -1,11 +1,18 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
+import { networkInterfaces } from 'node:os';
 import { BankError, openBank } from './bank.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
 
 const port = Number(process.env.PORT || 4173);
+// Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
+const lan = process.env.FINPILOT_LAN === '1';
+const localHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+// An IP literal cannot be a rebinding domain, so LAN mode accepts only those besides localhost.
+const lanHost = new RegExp(`^\\d{1,3}(?:\\.\\d{1,3}){3}:${port}$`);
+const allowedHost = (host) => localHosts.has(host) || (lan && lanHost.test(host ?? ''));
 const bank = openBank();
 const sendReminders = startPushReminders(bank);
 const assets = new Map([
@@ -50,7 +57,7 @@ async function input(request) {
 const server = createServer(async (request, response) => {
     try {
         const host = request.headers.host;
-        if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) throw new BankError('Адрес не поддерживается.', 400);
+        if (!allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
         const url = new URL(request.url, `http://${host}`);
         const { pathname } = url;
         if (request.method === 'POST' && request.headers.origin && request.headers.origin !== `http://${host}`) {
@@ -96,4 +103,10 @@ const server = createServer(async (request, response) => {
     }
 });
 
-server.listen(port, '127.0.0.1', () => console.log(`ФинПилот · Local: http://127.0.0.1:${port}`));
+server.listen(port, lan ? '0.0.0.0' : '127.0.0.1', () => {
+    console.log(`ФинПилот · Local: http://127.0.0.1:${port}`);
+    if (!lan) return;
+    for (const address of Object.values(networkInterfaces()).flat()) {
+        if (address.family === 'IPv4' && !address.internal) console.log(`ФинПилот · Network: http://${address.address}:${port}`);
+    }
+});
