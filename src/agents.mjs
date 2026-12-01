@@ -1,41 +1,13 @@
 import { BankError } from './bank.mjs';
-import { formatMoney } from '../public/money.js';
 import { financeAgent } from './finance-agent.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { riskAgent } from './risk-agent.mjs';
+import { paymentAgent } from './payment-agent.mjs';
 
-export { analyticsAgent, financeAgent };
+export { analyticsAgent, financeAgent, paymentAgent };
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
-const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
-const labels = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик', logistics: 'логистик', tax: 'налог' };
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
-
-const paymentAgent = {
-    prepare(data, intent) {
-        const target = normalize(intent.target ?? '');
-        if (!target) throw new BankError('Укажите номер счёта к оплате или имя получателя.');
-        const references = documentNumbers(target);
-        const bill = data.bills.find(({ document_ref }) => references.includes(normalize(document_ref)));
-        let selectedBill = bill;
-        if (references.length && !bill) throw new BankError('Счёт с таким номером не найден на выбранном счёте.');
-        if (!selectedBill && !intent.amountMinor) {
-            const matches = data.bills.filter((entry) => unpaid(entry) && labels[entry.category] && target.includes(labels[entry.category]));
-            if (matches.length === 1) [selectedBill] = matches;
-            if (matches.length > 1) throw new BankError('Подходит несколько счетов. Укажите номер документа.');
-        }
-        if (selectedBill) {
-            if (!unpaid(selectedBill)) throw new BankError('Этот счёт уже оплачен или отменён.', 409);
-            return { account_id: data.accountId, counterparty_id: selectedBill.counterparty_id, obligation_id: selectedBill.id,
-                document_ref: selectedBill.document_ref, amount_minor: intent.amountMinor ?? selectedBill.amount_minor - selectedBill.settled_minor };
-        }
-        const payee = data.payees.find(({ name }) => target.includes(normalize(name)));
-        if (!payee || !intent.amountMinor) {
-            throw new BankError('Укажите точный номер документа из списка счетов или сумму и имя получателя из справочника.');
-        }
-        return { account_id: data.accountId, counterparty_id: payee.id, obligation_id: null, document_ref: null, amount_minor: intent.amountMinor };
-    },
-};
 
 function localIntent(message) {
     const text = normalize(message);
@@ -131,7 +103,9 @@ export const orchestratorAgent = {
                     const draft = paymentAgent.prepare(data, intent);
                     const risk = riskAgent.check(bank, draft);
                     if (risk.blocked) return { reply: risk.warnings[0] };
-                    return { reply: 'Подготовил поручение. Проверьте получателя и сумму, затем подтвердите тестовый платёж.', order: bank.draftPayment(draft) };
+                    const { reply, warnings } = paymentAgent.review(data, draft);
+                    const order = bank.draftPayment(draft);
+                    return { reply, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
                 } catch (error) {
                     if (!(error instanceof BankError)) throw error;
                     return { reply: error.message };
