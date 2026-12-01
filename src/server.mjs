@@ -13,6 +13,8 @@ const localHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
 // An IP literal cannot be a rebinding domain, so LAN mode accepts only those besides localhost.
 const lanHost = new RegExp(`^\\d{1,3}(?:\\.\\d{1,3}){3}:${port}$`);
 const allowedHost = (host) => localHosts.has(host) || (lan && lanHost.test(host ?? ''));
+// Expo's web preview serves the mobile app from its own dev server on this computer.
+const mobileWebOrigins = new Set(['http://localhost:8081', 'http://127.0.0.1:8081']);
 const bank = openBank();
 const sendReminders = startPushReminders(bank);
 const assets = new Map([
@@ -56,11 +58,20 @@ async function input(request) {
 
 const server = createServer(async (request, response) => {
     try {
-        const host = request.headers.host;
+        const { host, origin } = request.headers;
+        const mobileWeb = mobileWebOrigins.has(origin);
+        if (mobileWeb) response.setHeader('Access-Control-Allow-Origin', origin);
+        response.setHeader('Vary', 'Origin');
         if (!allowedHost(host)) throw new BankError('Адрес не поддерживается.', 400);
         const url = new URL(request.url, `http://${host}`);
         const { pathname } = url;
-        if (request.method === 'POST' && request.headers.origin && request.headers.origin !== `http://${host}`) {
+        if (request.method === 'OPTIONS' && mobileWeb) {
+            response.writeHead(204, { ...headers, 'Access-Control-Allow-Methods': 'GET, POST',
+                'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' });
+            response.end();
+            return;
+        }
+        if (request.method === 'POST' && origin && origin !== `http://${host}` && !mobileWeb) {
             throw new BankError('Запрос должен быть отправлен из приложения.', 403);
         }
         if (request.method === 'GET' && assets.has(pathname)) {
