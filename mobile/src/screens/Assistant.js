@@ -1,6 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import ChatCard from '../ChatCard';
 import { OrderCard, colors } from '../ui';
 import VoiceCommand from '../VoiceCommand';
 
@@ -33,6 +34,7 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                         <View style={[styles.bubble, message.sender === 'user' ? styles.user : styles.bot]}>
                             <Text style={message.sender === 'user' ? styles.userText : styles.botText}>{message.text}</Text>
                         </View>
+                        {message.card ? <ChatCard card={message.card} onPrompt={submit} /> : null}
                         {message.order ? <OrderCard order={message.order} onAction={onOrderAction} /> : null}
                     </View>
                 ))}

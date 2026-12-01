@@ -27,6 +27,13 @@
         {
           "microphonePermission": "Разрешите ФинПилоту записывать короткие голосовые команды."
         }
+      ],
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "ФинПилот использует Face ID, чтобы подписывать платежи."
+        }
       ]
     ]
   }

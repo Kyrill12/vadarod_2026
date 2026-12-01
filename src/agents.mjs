@@ -1,47 +1,14 @@
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
-import { financeAgent } from './finance-agent.mjs';
+import { financeAgent, financeCards, signedMoney } from './finance-agent.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { riskAgent } from './risk-agent.mjs';
+import { paymentAgent } from './payment-agent.mjs';
 
-export { analyticsAgent, financeAgent };
+export { analyticsAgent, financeAgent, paymentAgent };
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
-const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
-const labels = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик', logistics: 'логистик', tax: 'налог' };
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
-const flour = /(?<![а-я])мук[аиуеой]*(?![а-я])/u;
-
-const paymentAgent = {
-    prepare(data, intent) {
-        const target = normalize(intent.target ?? '');
-        if (!target) throw new BankError('Укажите номер счёта к оплате или имя получателя.');
-        const references = documentNumbers(target);
-        const bill = data.bills.find(({ document_ref }) => references.includes(normalize(document_ref)));
-        let selectedBill = bill;
-        if (references.length && !bill) throw new BankError('Счёт с таким номером не найден на выбранном счёте.');
-        if (!selectedBill && !intent.amountMinor) {
-            const matches = data.bills.filter((entry) => {
-                if (!unpaid(entry)) return false;
-                const name = normalize(entry.counterparty_name);
-                if (flour.test(target)) return flour.test(name);
-                return target.includes(name) || Boolean(labels[entry.category] && target.includes(labels[entry.category]));
-            });
-            if (matches.length === 1) [selectedBill] = matches;
-            if (matches.length > 1) throw new BankError('Подходит несколько счетов. Укажите номер документа.');
-        }
-        if (selectedBill) {
-            if (!unpaid(selectedBill)) throw new BankError('Этот счёт уже оплачен или отменён.', 409);
-            return { account_id: data.accountId, counterparty_id: selectedBill.counterparty_id, obligation_id: selectedBill.id,
-                document_ref: selectedBill.document_ref, amount_minor: intent.amountMinor ?? selectedBill.amount_minor - selectedBill.settled_minor };
-        }
-        const payee = data.payees.find(({ name }) => target.includes(normalize(name)));
-        if (!payee || !intent.amountMinor) {
-            throw new BankError('Укажите точный номер документа из списка счетов или сумму и имя получателя из справочника.');
-        }
-        return { account_id: data.accountId, counterparty_id: payee.id, obligation_id: null, document_ref: null, amount_minor: intent.amountMinor };
-    },
-};
 
 function localIntent(message) {
     const text = normalize(message);
@@ -117,17 +84,32 @@ async function modelIntent(message) {
     }
 }
 
+const monthName = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' });
+
+function summaryCard(data) {
+    const summary = analyticsAgent.summary(data);
+    return {
+        lead: 'Итоги месяца по выбранному счёту.',
+        title: `Итоги за ${monthName.format(new Date(`${data.company.business_date}T00:00:00Z`))}`,
+        rows: [
+            { label: 'Поступило', value: signedMoney(summary.incoming || 0), tone: 'positive' },
+            { label: 'Списано', value: summary.outgoing ? signedMoney(-summary.outgoing) : '0 BYN' },
+            { label: 'Осталось оплатить по счетам', value: formatMoney(summary.outstanding), tone: summary.outstanding ? 'warning' : null },
+        ],
+    };
+}
+
 export const orchestratorAgent = {
     async answer(bank, accountId, message) {
         const data = financeAgent.snapshot(bank, accountId);
         const intent = localIntent(message) ?? await modelIntent(message);
         switch (intent?.action) {
-            case 'balance': return { reply: financeAgent.balance(data) };
-            case 'free': return { reply: financeAgent.free(data) };
-            case 'receivables': return { reply: financeAgent.receivables(data) };
-            case 'history': return { reply: financeAgent.history(data) };
-            case 'bills': return { reply: financeAgent.bills(data) };
-            case 'summary': return { reply: analyticsAgent.describe(data) };
+            case 'balance': return { reply: financeAgent.balance(data), card: financeCards.balance(data) };
+            case 'free': return { reply: financeAgent.free(data), card: financeCards.free(data) };
+            case 'receivables': return { reply: financeAgent.receivables(data), card: financeCards.receivables(data) };
+            case 'history': return { reply: financeAgent.history(data), card: financeCards.history(data) };
+            case 'bills': return { reply: financeAgent.bills(data), card: financeCards.bills(data) };
+            case 'summary': return { reply: analyticsAgent.describe(data), card: summaryCard(data) };
             case 'unsupported': return { reply: 'В этой версии я могу показать фактические операции и помочь с оплатой счетов.' };
             case 'unsupported_currency': return { reply: 'Платежи доступны только в белорусских рублях (BYN).' };
             case 'invalid_amount': return { reply: 'Укажите сумму в белорусских рублях, например «5000 BYN».' };
@@ -137,13 +119,20 @@ export const orchestratorAgent = {
                     const draft = paymentAgent.prepare(data, intent);
                     const risk = riskAgent.check(bank, draft);
                     if (risk.blocked) return { reply: risk.warnings[0] };
-                    return { reply: 'Подготовил поручение. Проверьте получателя и сумму, затем подтвердите тестовый платёж.', order: bank.draftPayment(draft) };
+                    const { reply, card, warnings } = paymentAgent.review(data, draft);
+                    const order = bank.draftPayment(draft);
+                    return { reply, card, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
                 } catch (error) {
                     if (!(error instanceof BankError)) throw error;
-                    return { reply: error.message };
+                    return { reply: error.message, card: error.card ?? null };
                 }
             }
-            default: return { reply: 'Могу показать баланс, свободные деньги, ожидаемые поступления, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».' };
+            default: return { reply: 'Могу показать баланс, свободные деньги, ожидаемые поступления, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».',
+                card: { lead: 'Вот что я умею. Нажмите, чтобы спросить:', choices: [
+                    { label: 'Баланс', prompt: 'Покажи баланс' }, { label: 'Свободные деньги', prompt: 'Сколько я могу потратить?' },
+                    { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' }, { label: 'Кто нам должен', prompt: 'Кто нам должен?' },
+                    { label: 'Итоги месяца', prompt: 'Какие расходы за месяц?' }, { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
+                ] } };
         }
     },
 };
