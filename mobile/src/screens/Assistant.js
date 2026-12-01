@@ -86,10 +86,10 @@ export default function Assistant({ account, messages, tariff, pending, onSend, 
             {tariff ? (
                 <Pressable onPress={onPlans} accessibilityRole="button" hitSlop={6}>
                     <Text style={[styles.note, !tariff.remaining && { color: colors.error }]}>
-                        {tariff.plan.name}: осталось {tariff.remaining} из {tariff.limit} запросов на неделе · Платежи в песочнице
+                        {tariff.plan.name}: осталось {tariff.remaining} из {tariff.limit} запросов на неделе
                     </Text>
                 </Pressable>
-            ) : <Text style={styles.note}>Платежи проводятся в песочнице.</Text>}
+            ) : null}
         </View>
     );
 }

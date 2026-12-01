@@ -287,11 +287,13 @@ function Main() {
                     <Text style={styles.brandName}>ФинПилот</Text>
                 </View>
                 <View style={styles.headerActions}>
-                    <Pressable style={({ pressed }) => [styles.sandbox, pressed && { opacity: 0.6 }]} onPress={() => data?.tariff && openPlans()}
-                        accessibilityRole="button" accessibilityLabel="Тариф">
-                        <View style={styles.sandboxDot} />
-                        <Text style={styles.sandboxText}>{data?.tariff ? data.tariff.plan.name : 'Песочница'}</Text>
-                    </Pressable>
+                    {data?.tariff ? (
+                        <Pressable style={({ pressed }) => [styles.sandbox, pressed && { opacity: 0.6 }]} onPress={() => openPlans()}
+                            accessibilityRole="button" accessibilityLabel="Тариф">
+                            <View style={styles.sandboxDot} />
+                            <Text style={styles.sandboxText}>{data.tariff.plan.name}</Text>
+                        </Pressable>
+                    ) : null}
                     <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={theme.toggle}
                         accessibilityRole="button" accessibilityLabel={theme.scheme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}>
                         <Feather name={theme.scheme === 'dark' ? 'sun' : 'moon'} size={18} color={colors.ink} />
