@@ -1,37 +1,15 @@
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
 import { financeAgent } from './finance-agent.mjs';
+import { analyticsAgent } from './analytics-agent.mjs';
+import { riskAgent } from './risk-agent.mjs';
 
-export { financeAgent };
+export { analyticsAgent, financeAgent };
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
 const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
 const labels = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик', logistics: 'логистик', tax: 'налог' };
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
-
-export const analyticsAgent = {
-    summary(data) {
-        const month = data.company.business_date.slice(0, 7);
-        const totals = { incoming: 0, outgoing: 0, outstanding: 0 };
-        for (const entry of data.transactions) {
-            if (entry.status !== 'booked' || !entry.booking_date.startsWith(month)) continue;
-            if (entry.amount_minor > 0) totals.incoming += entry.amount_minor;
-            else totals.outgoing -= entry.amount_minor;
-        }
-        for (const bill of data.bills.filter(unpaid)) totals.outstanding += bill.amount_minor - bill.settled_minor;
-        return totals;
-    },
-    describe(data) {
-        const summary = this.summary(data);
-        return `За текущий месяц поступило ${formatMoney(summary.incoming)}, списано ${formatMoney(summary.outgoing)}. По открытым обязательствам осталось оплатить ${formatMoney(summary.outstanding)}.`;
-    },
-};
-
-const riskAgent = {
-    check(bank, draft) {
-        return bank.inspect(draft);
-    },
-};
 
 const paymentAgent = {
     prepare(data, intent) {
@@ -86,26 +64,49 @@ function localIntent(message) {
 }
 
 async function modelIntent(message) {
-    if (!process.env.OPENAI_API_KEY) return null;
+    const aiaiKey = process.env.AIAI_API_KEY?.trim();
+    const apiKey = aiaiKey || process.env.OPENAI_API_KEY?.trim();
+    if (!apiKey) return null;
+
+    const instructions = 'Classify a Russian banking question. Never infer a payment request. Use unknown for any payment, forecast, mixed, ambiguous or unrelated prompt.';
+    const actions = ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'unknown'];
+    const provider = aiaiKey ? 'AIAI.BY' : 'OpenAI';
+    const endpoint = aiaiKey ? 'https://api.aiai.by/v1/chat/completions' : 'https://api.openai.com/v1/responses';
+    const body = aiaiKey ? {
+        model: process.env.AIAI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+        messages: [
+            { role: 'system', content: `${instructions} Return only a JSON object with an action field set to one of: ${actions.join(', ')}.` },
+            { role: 'user', content: message },
+        ],
+    } : {
+        model: process.env.OPENAI_MODEL || 'gpt-6.2-sol', store: false,
+        instructions: `${instructions} Respond using the supplied schema.`,
+        input: message,
+        text: { format: { type: 'json_schema', name: 'chat_intent', strict: true, schema: {
+            type: 'object', additionalProperties: false, required: ['action'],
+            properties: { action: { type: 'string', enum: actions } },
+        } } },
+    };
+
     try {
-        const response = await fetch('https://api.openai.com/v1/responses', {
+        const response = await fetch(endpoint, {
             method: 'POST', signal: AbortSignal.timeout(8000),
-            headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                model: process.env.OPENAI_MODEL || 'gpt-6.2-sol', store: false,
-                instructions: 'Classify a Russian banking question. Never infer a payment request. Use unknown for any payment, forecast, mixed, ambiguous or unrelated prompt. Respond using the supplied schema.',
-                input: message,
-                text: { format: { type: 'json_schema', name: 'chat_intent', strict: true, schema: {
-                    type: 'object', additionalProperties: false, required: ['action'],
-                    properties: { action: { type: 'string', enum: ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'unknown'] } },
-                } } },
-            }),
+            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
         });
-        if (!response.ok) return null;
+        if (!response.ok) {
+            console.warn(`[${provider}] Ошибка классификации: HTTP ${response.status}.`);
+            return null;
+        }
         const result = await response.json();
-        const output = result.output?.flatMap((item) => item.content ?? []).find((item) => item.type === 'output_text');
-        return output ? JSON.parse(output.text) : null;
+        const output = aiaiKey ? result.choices?.[0]?.message?.content :
+            result.output?.flatMap((item) => item.content ?? []).find((item) => item.type === 'output_text')?.text;
+        if (typeof output !== 'string') return null;
+        const json = output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
+        const action = JSON.parse(json)?.action;
+        return actions.includes(action) ? { action } : null;
     } catch {
+        console.warn(`[${provider}] Не удалось получить или разобрать ответ классификатора.`);
         return null;
     }
 }
