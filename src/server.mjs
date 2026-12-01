@@ -5,6 +5,7 @@ import { BankError, openBank } from './bank.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
+import { transcribe } from './voice.mjs';
 
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
@@ -83,6 +84,8 @@ const server = createServer(async (request, response) => {
         } else if (request.method === 'GET' && pathname === '/api/dashboard') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, { ...data, summary: analyticsAgent.summary(data) });
+        } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
+            send(response, 200, await transcribe(request));
         } else if (request.method === 'POST' && pathname === '/api/chat') {
             const { message, accountId } = await input(request) ?? {};
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {

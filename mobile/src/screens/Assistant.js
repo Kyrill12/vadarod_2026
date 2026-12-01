@@ -1,7 +1,8 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { OrderCard, colors } from '../ui';
+import VoiceCommand from '../VoiceCommand';
 
 const prompts = [
     ['Баланс', 'Покажи баланс'],
@@ -45,6 +46,7 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                     </Pressable>
                 ))}
             </ScrollView>
+            {Platform.OS !== 'web' ? <VoiceCommand key={account.id} disabled={pending} onSend={onSend} /> : null}
             <View style={styles.composer}>
                 <TextInput style={styles.input} value={text} onChangeText={setText} placeholder="Напишите сообщение…"
                     placeholderTextColor={colors.muted} maxLength={800} returnKeyType="send" onSubmitEditing={() => submit()}

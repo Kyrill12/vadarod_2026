@@ -10,6 +10,7 @@ const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll
 const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
 const labels = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик', logistics: 'логистик', tax: 'налог' };
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
+const flour = /(?<![а-я])мук[аиуеой]*(?![а-я])/u;
 
 const paymentAgent = {
     prepare(data, intent) {
@@ -20,7 +21,12 @@ const paymentAgent = {
         let selectedBill = bill;
         if (references.length && !bill) throw new BankError('Счёт с таким номером не найден на выбранном счёте.');
         if (!selectedBill && !intent.amountMinor) {
-            const matches = data.bills.filter((entry) => unpaid(entry) && labels[entry.category] && target.includes(labels[entry.category]));
+            const matches = data.bills.filter((entry) => {
+                if (!unpaid(entry)) return false;
+                const name = normalize(entry.counterparty_name);
+                if (flour.test(target)) return flour.test(name);
+                return target.includes(name) || Boolean(labels[entry.category] && target.includes(labels[entry.category]));
+            });
             if (matches.length === 1) [selectedBill] = matches;
             if (matches.length > 1) throw new BankError('Подходит несколько счетов. Укажите номер документа.');
         }

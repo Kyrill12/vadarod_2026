@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, post } from './src/api';
-import { dateLabel } from './src/format';
+import { dateLabel, formatMoney } from './src/format';
 import Assistant from './src/screens/Assistant';
 import CalendarScreen from './src/screens/CalendarScreen';
 import History from './src/screens/History';
@@ -39,6 +39,7 @@ function Main() {
     const [refreshing, setRefreshing] = useState(false);
     const [messages, setMessages] = useState([greeting]);
     const [pending, setPending] = useState(false);
+    const sending = useRef(false);
     const nextId = useRef(0);
     const requested = useRef(accountId);
 
@@ -63,8 +64,9 @@ function Main() {
     };
     const patchMessage = (id, patch) => setMessages((list) => list.map((message) => message.id === id ? { ...message, ...patch } : message));
 
-    async function send(message) {
-        if (pending || !data) return;
+    async function send(message, { voice = false } = {}) {
+        if (sending.current || !data || data.accountId !== accountId) return;
+        sending.current = true;
         setTab('assistant');
         setPending(true);
         say('user', message);
@@ -72,9 +74,16 @@ function Main() {
         try {
             const { reply, order } = await post('/api/chat', { message, accountId: data.accountId });
             patchMessage(waiting, { text: reply, order });
+            if (voice && order) {
+                const amount = formatMoney(order.amount_minor).replace('BYN', 'белорусских рублей');
+                return `Подготовлен черновик. Получатель: ${order.counterparty_name}. Сумма: ${amount}. Проверьте и подтвердите после остановки.`;
+            }
+            return reply;
         } catch (problem) {
             patchMessage(waiting, { text: problem.message });
+            return problem.message;
         } finally {
+            sending.current = false;
             setPending(false);
         }
     }
@@ -148,7 +157,8 @@ function Main() {
                         ) : <ActivityIndicator size="large" color={colors.deep} />}
                     </View>
                 ) : tab === 'assistant' ? (
-                    <Assistant account={account} messages={messages} pending={pending} onSend={send} onOrderAction={orderAction} />
+                    <Assistant key={accountId} account={account} messages={messages}
+                        pending={pending || data.accountId !== accountId} onSend={send} onOrderAction={orderAction} />
                 ) : (
                     <ScrollView contentContainerStyle={styles.content}
                         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={pullToRefresh} />}>

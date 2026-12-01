@@ -1,0 +1,121 @@
+import Feather from '@expo/vector-icons/Feather';
+import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } from 'expo-audio';
+import * as Speech from 'expo-speech';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { api } from './api';
+import { colors } from './ui';
+
+const recordingMs = 7000;
+
+export default function VoiceCommand({ disabled, onSend }) {
+    const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+    const [phase, setPhase] = useState('idle');
+    const [error, setError] = useState('');
+    const session = useRef(null);
+
+    useEffect(() => () => {
+        const current = session.current;
+        if (!current) return;
+        session.current = null;
+        clearTimeout(current.timer);
+        if (current.phase === 'recording') {
+            recorder.stop().catch(() => {}).finally(() => setAudioModeAsync({ allowsRecording: false }).catch(() => {}));
+        }
+    }, [recorder]);
+
+    async function finish(current) {
+        if (!current || session.current !== current || current.phase !== 'recording') return;
+        current.phase = 'processing';
+        clearTimeout(current.timer);
+        setPhase('processing');
+        try {
+            try {
+                await recorder.stop();
+            } finally {
+                await setAudioModeAsync({ allowsRecording: false });
+            }
+            if (session.current !== current) return;
+            if (!recorder.uri) throw new Error('Аудиозапись не сохранилась. Попробуйте ещё раз.');
+            const body = new FormData();
+            body.append('file', { uri: recorder.uri, name: 'command.m4a', type: 'audio/mp4' });
+            const { message } = await api('/api/voice/transcribe', { method: 'POST', body });
+            if (session.current !== current) return;
+            const reply = await onSend(message, { voice: true });
+            if (session.current !== current) return;
+            if (!reply) throw new Error('Дождитесь ответа на предыдущий запрос и повторите команду.');
+            Speech.speak(reply, { language: 'ru-RU' });
+        } catch (problem) {
+            if (session.current === current) {
+                setError(problem.message);
+                Speech.speak('Не удалось обработать голосовой запрос.', { language: 'ru-RU' });
+            }
+        } finally {
+            if (session.current === current) {
+                session.current = null;
+                setPhase('idle');
+            }
+        }
+    }
+
+    async function start() {
+        if (session.current || disabled) return;
+        const current = { phase: 'starting' };
+        session.current = current;
+        setError('');
+        setPhase('starting');
+        try {
+            const permission = await AudioModule.requestRecordingPermissionsAsync();
+            if (session.current !== current) return;
+            if (!permission.granted) throw new Error('Разрешите доступ к микрофону в настройках устройства.');
+            await Speech.stop();
+            if (session.current !== current) return;
+            await setAudioModeAsync({ allowsRecording: true, playsInSilentMode: true });
+            if (session.current === current) await recorder.prepareToRecordAsync();
+            if (session.current !== current) {
+                await setAudioModeAsync({ allowsRecording: false });
+                return;
+            }
+            recorder.record();
+            current.phase = 'recording';
+            setPhase('recording');
+            current.timer = setTimeout(() => finish(current), recordingMs);
+        } catch (problem) {
+            await setAudioModeAsync({ allowsRecording: false }).catch(() => {});
+            if (session.current === current) {
+                session.current = null;
+                setError(problem.message);
+                setPhase('idle');
+            }
+        }
+    }
+
+    const recording = phase === 'recording';
+    const locked = !recording && (disabled || phase !== 'idle');
+    const label = { idle: 'Голосовая команда', starting: 'Открываю микрофон…',
+        recording: 'Говорите · до 7 секунд', processing: 'Распознаю команду…' }[phase];
+    return (
+        <View style={styles.area}>
+            <Pressable accessibilityRole="button"
+                accessibilityLabel={recording ? 'Завершить запись' : 'Голосовая команда'}
+                accessibilityHint={recording ? 'Отправляет запись для распознавания' : 'Записывает и отправляет короткую команду'}
+                disabled={locked} onPress={recording ? () => finish(session.current) : start}
+                style={[styles.button, recording && styles.recording, locked && styles.locked]}>
+                <Feather name={recording ? 'square' : 'mic'} size={22} color={recording ? colors.white : colors.deep} />
+                <Text style={[styles.label, recording && styles.recordingLabel]}>{label}</Text>
+            </Pressable>
+            {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
+        </View>
+    );
+}
+
+const styles = StyleSheet.create({
+    area: { paddingHorizontal: 16, paddingBottom: 8, gap: 4 },
+    button: { minHeight: 52, borderRadius: 16, backgroundColor: colors.green, flexDirection: 'row',
+        gap: 10, alignItems: 'center', justifyContent: 'center' },
+    label: { color: colors.deep, fontWeight: '700' },
+    recording: { backgroundColor: colors.deep },
+    recordingLabel: { color: colors.white },
+    locked: { opacity: 0.55 },
+    error: { color: colors.error },
+});
