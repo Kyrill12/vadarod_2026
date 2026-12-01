@@ -42,6 +42,7 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
     const [signing, setSigning] = useState(null);
     const [challenge, setChallenge] = useState(null);
     const [hasKey, setHasKey] = useState(false);
+    const [bound, setBound] = useState(null);
     const [step, setStep] = useState('choose');
     const [pin, setPin] = useState('');
     const [pinRepeat, setPinRepeat] = useState('');
@@ -62,6 +63,10 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                 if (!active) return;
                 setHasKey(Boolean(identity));
                 setSigning(module);
+                // Tells the user up front whether this signature needs the binding SMS or only the PIN.
+                if (identity) {
+                    api(`/api/devices/${identity.deviceId}`).then(({ status }) => active && setBound(status === 'active')).catch(() => {});
+                }
                 await loadChallenge().catch((problem) => active && setError(problem.message));
             }).catch(() => {
                 // Expo Go builds can omit the native modules needed for the signing key.
@@ -177,6 +182,11 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                                         <Text style={styles.label}>PIN подписи</Text>
                                         <DigitsInput value={pin} onChange={setPin} onSubmit={sign} secret autoFocus={false} />
                                         <Button title="Подписать платёж" onPress={sign} disabled={!challenge || !signing.pinPattern.test(pin) || busy} />
+                                        {bound === null ? null : (
+                                            <Text style={styles.hint}>{bound
+                                                ? 'Телефон уже привязан к подписи: нужен только PIN, SMS не придёт. Пароль от iPhone не запрашивается.'
+                                                : 'Этот сервер ещё не знает телефон: после PIN придёт SMS с кодом привязки (покажу её здесь).'}</Text>
+                                        )}
                                     </>
                                 ) : null}
                                 {signing && !hasKey ? (
