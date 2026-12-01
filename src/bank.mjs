@@ -165,6 +165,16 @@ export function openBank() {
             };
         },
         inspect, draftPayment, confirm,
+        // Demo clock: the sandbox lives on the company's business date, which only moves forward.
+        setBusinessDate(date) {
+            if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
+                throw new BankError('Некорректная дата.');
+            }
+            if (date <= company.business_date) throw new BankError('Дату демо можно только перевести вперёд.');
+            db.prepare('UPDATE companies SET business_date = ? WHERE id = ?').run(date, company.id);
+            company.business_date = date;
+            return company.business_date;
+        },
         cancel(id) {
             const updated = db.prepare("UPDATE payment_orders SET status = 'cancelled' WHERE company_id = ? AND id = ? AND status = 'draft'")
                 .run(company.id, id);

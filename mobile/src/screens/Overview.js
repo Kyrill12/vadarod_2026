@@ -2,6 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 import { monthEnd } from '../calendar';
 import { dateLabel, formatMoney, unpaid } from '../format';
 import { Card, Empty, TransactionRow, colors } from '../ui';
+import UpcomingPayments, { DemoClock } from '../UpcomingPayments';
 
 // Mirrors financeAgent.freeFunds on the server: everything due this month, expected receipts kept apart.
 function freeFunds(data, account) {
@@ -14,11 +15,12 @@ function freeFunds(data, account) {
         expectedMinor: expected.reduce((sum, receipt) => sum + receipt.amount_minor, 0) };
 }
 
-export default function Overview({ data, account, onOpen }) {
+export default function Overview({ data, account, onOpen, autopay, onApprove, onCancelAutopay, onClock }) {
     const funds = freeFunds(data, account);
     const { summary } = data;
     return (
         <>
+            <DemoClock today={data.company.business_date} onClock={onClock} />
             <View style={styles.balance}>
                 <Text style={styles.balanceLabel}>Доступный баланс</Text>
                 <Text style={styles.balanceValue} adjustsFontSizeToFit numberOfLines={1}>{formatMoney(account.available_balance_minor)}</Text>
@@ -38,6 +40,8 @@ export default function Overview({ data, account, onOpen }) {
                     <Text style={styles.freeNote}>Ожидается поступление {formatMoney(funds.expectedMinor)} — тратить после зачисления</Text>
                 ) : null}
             </Card>
+
+            {autopay ? <UpcomingPayments autopay={autopay} onApprove={onApprove} onCancel={onCancelAutopay} /> : null}
 
             <Card title="За месяц">
                 <Metric label="Поступления" value={formatMoney(summary.incoming)} color={colors.success} />

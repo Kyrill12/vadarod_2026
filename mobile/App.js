@@ -6,6 +6,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { api, post } from './src/api';
 import ConfirmSheet from './src/ConfirmSheet';
 import { dateLabel, formatMoney } from './src/format';
+import { notify } from './src/notifications';
 import Assistant from './src/screens/Assistant';
 import CalendarScreen from './src/screens/CalendarScreen';
 import History from './src/screens/History';
@@ -42,16 +43,22 @@ function Main() {
     const [pending, setPending] = useState(false);
     const [confirming, setConfirming] = useState(null);
     const [recurringOpen, setRecurringOpen] = useState(false);
+    const [autopay, setAutopay] = useState(null);
     const sending = useRef(false);
     const nextId = useRef(0);
     const requested = useRef(accountId);
+    const notified = useRef(new Set());
 
     const refresh = useCallback(async (id) => {
         requested.current = id;
         try {
-            const result = await api(`/api/dashboard?account=${encodeURIComponent(id)}`);
+            const [result, upcoming] = await Promise.all([
+                api(`/api/dashboard?account=${encodeURIComponent(id)}`),
+                api(`/api/autopay?account=${encodeURIComponent(id)}`).catch(() => null),
+            ]);
             if (requested.current !== id) return;
             setData(result);
+            setAutopay(upcoming);
             setError(null);
         } catch (problem) {
             if (requested.current === id) setError(problem.message);
@@ -59,6 +66,18 @@ function Main() {
     }, []);
 
     useEffect(() => { refresh(accountId); }, [accountId, refresh]);
+
+    // A notification a week before, the day before and on the day, once per payment and stage.
+    useEffect(() => {
+        for (const item of autopay?.items ?? []) {
+            if (item.status !== 'waiting' || !item.stage) continue;
+            const key = `${item.id}:${item.stage}`;
+            if (notified.current.has(key)) continue;
+            notified.current.add(key);
+            const when = item.stage === 'week' ? `${dateLabel(item.date)}` : item.stage === 'day' ? 'завтра' : 'сегодня';
+            notify(`К оплате ${when}: ${item.title}`, `${formatMoney(item.amount_minor)}. ${item.analysis?.title ?? ''}. Подтвердите автоплатёж в ФинПилоте.`);
+        }
+    }, [autopay]);
 
     const say = (sender, text, extra) => {
         const message = { id: `m${nextId.current++}`, sender, text, ...extra };
@@ -94,16 +113,58 @@ function Main() {
     const showOrder = (updated) => setMessages((list) => list.map((message) => message.order?.id === updated.id ? { ...message, order: updated } : message));
 
     async function confirmed(updated) {
+        const scheduled = confirming?.executeOn;
         setConfirming(null);
-        showOrder(updated);
-        say('assistant', 'Платёж подтверждён и проведён. Баланс и выписка обновлены.');
+        if (scheduled) {
+            say('assistant', updated.status === 'paid' ? `Автоплатёж проведён сразу: срок ${dateLabel(scheduled)} уже наступил.`
+                : `Автоплатёж подтверждён: ${updated.title}, ${formatMoney(updated.amount_minor)}. Проведу его ${dateLabel(scheduled)}, если в этот день хватит денег.`);
+        } else {
+            showOrder(updated);
+            say('assistant', 'Платёж подтверждён и проведён. Баланс и выписка обновлены.');
+        }
+        await refresh(data.accountId);
+    }
+
+    async function approveAutopay(item) {
+        try {
+            const { order, executeOn } = await post('/api/autopay/prepare', { accountId: data.accountId, itemId: item.id });
+            setConfirming({ order, executeOn, itemId: item.id });
+        } catch (problem) {
+            say('assistant', problem.message);
+        }
+    }
+
+    async function cancelAutopay(item) {
+        try {
+            await post('/api/autopay/cancel', { accountId: data.accountId, itemId: item.id });
+            say('assistant', `Автоплатёж отменён: ${item.title}.`);
+        } catch (problem) {
+            say('assistant', problem.message);
+        }
+        await refresh(data.accountId);
+    }
+
+    // Demo clock: move the sandbox date and report the autopayments that ran.
+    async function moveClock(days) {
+        try {
+            const { date, done } = await post('/api/clock', { days });
+            for (const entry of done.filter(({ accountId: owner }) => owner === data.accountId)) {
+                const text = entry.status === 'paid' ? `Автоплатёж проведён: ${entry.title}, ${formatMoney(entry.amount_minor)}.`
+                    : `Автоплатёж не проведён: ${entry.title}. ${entry.result}`;
+                say('assistant', text);
+                notify(entry.status === 'paid' ? 'Платёж проведён' : 'Платёж не проведён', text);
+            }
+            say('assistant', `Дата демо: ${dateLabel(date)}.`);
+        } catch (problem) {
+            say('assistant', problem.message);
+        }
         await refresh(data.accountId);
     }
 
     async function orderAction(order, action) {
         // Confirmation needs an SMS code or a signature, collected in its own sheet.
         if (action === 'confirm') {
-            setConfirming(order);
+            setConfirming({ order });
             return;
         }
         try {
@@ -132,7 +193,8 @@ function Main() {
 
     const account = data?.accounts.find(({ id }) => id === data.accountId);
     const screens = {
-        overview: () => <Overview data={data} account={account} onOpen={setTab} />,
+        overview: () => <Overview data={data} account={account} onOpen={setTab} autopay={autopay}
+            onApprove={approveAutopay} onCancelAutopay={cancelAutopay} onClock={moveClock} />,
         history: () => <History data={data} />,
         payments: () => <Payments data={data} onAsk={send} onOrderAction={orderAction} />,
         calendar: () => <CalendarScreen data={data} onAsk={send} recurringOpen={recurringOpen}
@@ -198,7 +260,8 @@ function Main() {
                 })}
             </View>
             {confirming ? (
-                <ConfirmSheet order={confirming} accountId={confirming.account_id} onClose={() => setConfirming(null)} onDone={confirmed} />
+                <ConfirmSheet order={confirming.order} accountId={confirming.order.account_id} executeOn={confirming.executeOn}
+                    itemId={confirming.itemId} onClose={() => setConfirming(null)} onDone={confirmed} />
             ) : null}
         </View>
     );

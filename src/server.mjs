@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { BankError, openBank } from './bank.mjs';
 import { createConfirmations } from './confirmations.mjs';
 import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
+import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
@@ -27,6 +28,14 @@ const localFile = (name) => process.env.FINPILOT_DB
     : fileURLToPath(new URL(`../.local/${name}`, import.meta.url));
 const confirmations = createConfirmations(localFile('devices.json'));
 const plans = createPlanStore(localFile('planned.json'));
+const autopay = createAutopay(localFile('autopay.json'), bank);
+autopay.runDue();
+const isDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
+// Orders approved in advance show as scheduled until their date.
+const withSchedule = (data) => {
+    const scheduled = autopay.scheduledOrders(data.accountId);
+    return data.orders.map((order) => scheduled.has(order.id) ? { ...order, status: 'scheduled', scheduled_date: scheduled.get(order.id) } : order);
+};
 const sendReminders = startPushReminders(bank);
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -104,7 +113,26 @@ const server = createServer(async (request, response) => {
             send(response, 200, { enabled: false });
         } else if (request.method === 'GET' && pathname === '/api/dashboard') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
-            send(response, 200, { ...data, summary: analyticsAgent.summary(data), planned: plannedFor(data, plans.list(data.accountId)) });
+            send(response, 200, { ...data, orders: withSchedule(data), summary: analyticsAgent.summary(data),
+                planned: plannedFor(data, plans.list(data.accountId)) });
+        } else if (request.method === 'GET' && pathname === '/api/autopay') {
+            const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
+            send(response, 200, autopay.list(data, plans.list(data.accountId)));
+        } else if (request.method === 'POST' && pathname === '/api/autopay/prepare') {
+            const { accountId, itemId } = await input(request) ?? {};
+            if (typeof accountId !== 'string' || typeof itemId !== 'string') throw new BankError('Не указан платёж.');
+            const data = financeAgent.snapshot(bank, accountId);
+            send(response, 200, autopay.prepare(data, plans.list(accountId), itemId));
+        } else if (request.method === 'POST' && pathname === '/api/autopay/cancel') {
+            const { accountId, itemId } = await input(request) ?? {};
+            if (typeof accountId !== 'string' || typeof itemId !== 'string') throw new BankError('Не указан платёж.');
+            send(response, 200, autopay.cancel(accountId, itemId));
+        } else if (request.method === 'POST' && pathname === '/api/clock') {
+            // Demo clock: move the business date forward and run the autopayments that fall due.
+            const { days } = await input(request) ?? {};
+            if (!Number.isInteger(days) || days < 1 || days > 31) throw new BankError('Перевести дату можно на 1–31 день.');
+            const date = bank.setBusinessDate(addDays(bank.company.business_date, days));
+            send(response, 200, { date, done: autopay.runDue() });
         } else if (request.method === 'GET' && pathname === '/api/recurring') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, { ...findRecurring(data), planned: plannedFor(data, plans.list(data.accountId)) });
@@ -128,15 +156,25 @@ const server = createServer(async (request, response) => {
             send(response, 200, await orchestratorAgent.answer(bank, accountId, message.trim()));
         } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/cancel$/i.test(pathname)) {
             send(response, 200, bank.cancel(pathname.split('/')[3]));
-        } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/(confirm|sms|challenge)$/i.test(pathname)) {
+        } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/(confirm|approve|sms|challenge)$/i.test(pathname)) {
             const [, , , id, action] = pathname.split('/');
             const body = await input(request) ?? {};
             if (typeof body.accountId !== 'string') throw new BankError('Не указан счёт поручения.');
-            const order = bank.snapshot(body.accountId).orders.find((entry) => entry.id === id);
+            if (body.executeOn != null && !isDate(body.executeOn)) throw new BankError('Некорректная дата исполнения.');
+            const executeOn = body.executeOn ?? null;
+            const data = financeAgent.snapshot(bank, body.accountId);
+            const order = data.orders.find((entry) => entry.id === id);
             if (!order) throw new BankError('Платёжное поручение не найдено.', 404);
-            if (action === 'sms') send(response, 200, confirmations.sms(order));
-            else if (action === 'challenge') send(response, 200, confirmations.challenge(order));
-            else {
+            const scheduledOn = autopay.scheduledOrders(body.accountId).get(id);
+            if (scheduledOn) throw new BankError(`Платёж уже запланирован на ${scheduledOn}. Отмените автоплатёж, чтобы изменить его.`, 409);
+            if (action === 'sms') send(response, 200, confirmations.sms(order, executeOn));
+            else if (action === 'challenge') send(response, 200, confirmations.challenge(order, executeOn));
+            else if (action === 'approve') {
+                // An autopayment is approved now, with the same SMS code or signature, for its date.
+                if (!executeOn || typeof body.itemId !== 'string') throw new BankError('Не указан платёж и дата исполнения.');
+                confirmations.check(order, body, executeOn);
+                send(response, 200, autopay.approve(data, plans.list(body.accountId), body.itemId, order, executeOn));
+            } else {
                 // Money moves only with an SMS code or a signature from a bound device.
                 confirmations.check(order, body);
                 send(response, 200, bank.confirm(id));

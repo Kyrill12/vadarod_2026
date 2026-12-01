@@ -22,8 +22,11 @@ function publicKeyFrom(base64) {
     return createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url') }, format: 'jwk' });
 }
 
-// What the phone shows and signs: every field the payment depends on, plus a one-time nonce and a deadline.
-function signedText(order, nonce, expiresAt) {
+const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+const dateText = (date) => dates.format(new Date(`${date}T00:00:00Z`));
+
+// What the phone shows and signs: every field the payment depends on, when it runs, a one-time nonce and a deadline.
+function signedText(order, nonce, expiresAt, executeOn) {
     return [
         'ФинПилот: подтверждение платежа',
         `Поручение: ${order.id}`,
@@ -31,6 +34,7 @@ function signedText(order, nonce, expiresAt) {
         `Получатель: ${order.counterparty_name} (${order.counterparty_id})`,
         `Документ: ${order.document_ref ?? '—'}`,
         `Сумма: ${formatMoney(order.amount_minor)} (${order.amount_minor} коп.)`,
+        `Исполнить: ${executeOn ? `${dateText(executeOn)} (${executeOn})` : 'сразу'}`,
         `Одноразовый код: ${nonce}`,
         `Действует до: ${expiresAt}`,
     ].join('\n');
@@ -45,18 +49,20 @@ export function createConfirmations(file) {
         writeFileSync(file, JSON.stringify(devices, null, 2));
     };
 
-    function issueCode(key, text) {
+    function issueCode(key, text, executeOn = null) {
         const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-        codes.set(key, { digest: digest(code), expires: Date.now() + codeLifetime, attempts: 0 });
+        codes.set(key, { digest: digest(code), expires: Date.now() + codeLifetime, attempts: 0, executeOn });
         return { sms: sendSms(text(code)), expiresAt: new Date(Date.now() + codeLifetime).toISOString() };
     }
 
-    function checkCode(key, code) {
+    function checkCode(key, code, executeOn = null) {
         const entry = codes.get(key);
         if (!entry || entry.expires < Date.now()) {
             codes.delete(key);
             throw new BankError('Код истёк или не запрашивался. Запросите новый код.', 410);
         }
+        // A code sent for "pay now" must not approve a scheduled payment, and the other way round.
+        if (entry.executeOn !== executeOn) throw new BankError('Этот код выдан для другого подтверждения. Запросите новый код.', 409);
         if (typeof code !== 'string' || !/^\d{6}$/.test(code)) throw new BankError('Введите 6 цифр из SMS.');
         if (!timingSafeEqual(entry.digest, digest(code))) {
             entry.attempts += 1;
@@ -94,34 +100,36 @@ export function createConfirmations(file) {
         deviceStatus(deviceId) {
             return { status: devices[deviceId]?.status ?? 'unknown' };
         },
-        sms(order) {
+        sms(order, executeOn = null) {
             draftOnly(order);
-            return issueCode(`order:${order.id}`, (code) => `ФинПилот: код ${code}. Платёж ${formatMoney(order.amount_minor)} ` +
-                `получателю «${order.counterparty_name}». Никому не сообщайте код.`);
+            const what = executeOn ? `Автоплатёж ${dateText(executeOn)}: ${formatMoney(order.amount_minor)}` : `Платёж ${formatMoney(order.amount_minor)}`;
+            return issueCode(`order:${order.id}`, (code) => `ФинПилот: код ${code}. ${what} ` +
+                `получателю «${order.counterparty_name}». Никому не сообщайте код.`, executeOn);
         },
-        challenge(order) {
+        challenge(order, executeOn = null) {
             draftOnly(order);
             const challengeId = randomUUID();
             const nonce = randomBytes(16).toString('hex');
             const expiresAt = new Date(Date.now() + challengeLifetime).toISOString();
-            const text = signedText(order, nonce, expiresAt);
-            challenges.set(challengeId, { orderId: order.id, nonce, expiresAt, text });
+            const text = signedText(order, nonce, expiresAt, executeOn);
+            challenges.set(challengeId, { orderId: order.id, nonce, expiresAt, text, executeOn });
             return { challengeId, text, expiresAt };
         },
-        // Throws unless the order carries a valid SMS code or a signature from a bound device.
-        check(order, proof) {
+        // Throws unless the order carries a valid SMS code or a signature from a bound device,
+        // given for this very moment of execution: now (executeOn null) or a scheduled date.
+        check(order, proof, executeOn = null) {
             draftOnly(order);
-            if (proof?.method === 'sms') return checkCode(`order:${order.id}`, proof.code);
+            if (proof?.method === 'sms') return checkCode(`order:${order.id}`, proof.code, executeOn);
             if (proof?.method !== 'signature') throw new BankError('Подтвердите платёж кодом из SMS или цифровой подписью.', 401);
             const device = devices[proof.deviceId];
             if (device?.status !== 'active') throw Object.assign(new BankError('Устройство не привязано к подписи платежей.', 403), { code: 'device_unknown' });
             const challenge = challenges.get(proof.challengeId);
             challenges.delete(proof.challengeId);
-            if (!challenge || challenge.orderId !== order.id || Date.parse(challenge.expiresAt) < Date.now()) {
+            if (!challenge || challenge.orderId !== order.id || challenge.executeOn !== executeOn || Date.parse(challenge.expiresAt) < Date.now()) {
                 throw new BankError('Запрос на подпись устарел. Подпишите платёж ещё раз.', 410);
             }
-            // Rebuild the text from the order as it is now: a changed amount or payee breaks the signature.
-            const text = signedText(order, challenge.nonce, challenge.expiresAt);
+            // Rebuild the text from the order as it is now: a changed amount, payee or date breaks the signature.
+            const text = signedText(order, challenge.nonce, challenge.expiresAt, executeOn);
             const signature = Buffer.from(typeof proof.signature === 'string' ? proof.signature : '', 'base64');
             if (text !== challenge.text || signature.length !== 64 || !verify(null, Buffer.from(text), publicKeyFrom(device.publicKey), signature)) {
                 throw new BankError('Цифровая подпись не прошла проверку. Платёж не проведён.', 403);

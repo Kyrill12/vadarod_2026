@@ -2,7 +2,7 @@ import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useState } from 'react';
 import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { api, post } from './api';
-import { formatMoney } from './format';
+import { dateLabel, formatMoney } from './format';
 import { canSign, createKey, deviceIdentity, deviceName, pinPattern, signText } from './signing';
 import { Button, colors } from './ui';
 
@@ -29,7 +29,10 @@ function DigitsInput({ value, onChange, onSubmit, secret, autoFocus = true }) {
 }
 
 // Confirms a draft either with a digital signature unlocked by the signing PIN or with an SMS code.
-export default function ConfirmSheet({ order, accountId, onClose, onDone }) {
+// With executeOn the same confirmation approves an autopayment the server makes on that date.
+export default function ConfirmSheet({ order, accountId, executeOn = null, itemId = null, onClose, onDone }) {
+    const scope = { accountId, ...(executeOn && { executeOn }) };
+    const finish = (proof) => post(`/api/orders/${order.id}/${executeOn ? 'approve' : 'confirm'}`, { ...scope, ...(itemId && { itemId }), ...proof });
     const signing = canSign();
     const [challenge, setChallenge] = useState(null);
     const [hasKey, setHasKey] = useState(false);
@@ -41,7 +44,7 @@ export default function ConfirmSheet({ order, accountId, onClose, onDone }) {
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
 
-    const loadChallenge = async () => setChallenge(await post(`/api/orders/${order.id}/challenge`, { accountId }));
+    const loadChallenge = async () => setChallenge(await post(`/api/orders/${order.id}/challenge`, scope));
 
     useEffect(() => {
         let active = true;
@@ -80,8 +83,7 @@ export default function ConfirmSheet({ order, accountId, onClose, onDone }) {
     async function signAndConfirm(signingPin) {
         const { signature, deviceId } = await signText(challenge.text, signingPin);
         try {
-            onDone(await post(`/api/orders/${order.id}/confirm`,
-                { accountId, method: 'signature', deviceId, challengeId: challenge.challengeId, signature }));
+            onDone(await finish({ method: 'signature', deviceId, challengeId: challenge.challengeId, signature }));
         } catch (problem) {
             if (problem.code !== 'device_unknown') throw problem;
             await bindDevice(await deviceIdentity());
@@ -112,14 +114,14 @@ export default function ConfirmSheet({ order, accountId, onClose, onDone }) {
     });
 
     const requestSms = () => run(async () => {
-        const result = await post(`/api/orders/${order.id}/sms`, { accountId });
+        const result = await post(`/api/orders/${order.id}/sms`, scope);
         setSms(result.sms);
         setCode('');
         setStep('sms');
     });
 
     const confirmSms = () => run(async () => {
-        onDone(await post(`/api/orders/${order.id}/confirm`, { accountId, method: 'sms', code }));
+        onDone(await finish({ method: 'sms', code }));
     });
 
     const startSetup = () => {
@@ -134,13 +136,14 @@ export default function ConfirmSheet({ order, accountId, onClose, onDone }) {
             <View style={styles.backdrop}>
                 <View style={styles.sheet}>
                     <View style={styles.head}>
-                        <Text style={styles.title}>Подтверждение платежа</Text>
+                        <Text style={styles.title}>{executeOn ? 'Подтверждение автоплатежа' : 'Подтверждение платежа'}</Text>
                         <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Закрыть"><Feather name="x" size={22} color={colors.ink} /></Pressable>
                     </View>
                     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
                         <View style={styles.summary}>
                             <Text style={styles.amount}>{formatMoney(order.amount_minor)}</Text>
                             <Text style={styles.payee}>{order.counterparty_name}{order.document_ref ? ` · ${order.document_ref}` : ''}</Text>
+                            {executeOn ? <Text style={styles.payee}>Будет проведён автоматически {dateLabel(executeOn)}, если в этот день хватит денег</Text> : null}
                         </View>
 
                         {step === 'choose' ? (
