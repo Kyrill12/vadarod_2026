@@ -1,15 +1,18 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useMemo, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { calendarEvents, monthDays, moveMonth } from '../calendar';
 import { dateLabel, monthTitle, signedMoney } from '../format';
 import RecurringSheet from '../RecurringSheet';
-import { Button, Card, Empty, Row, colors } from '../ui';
+import { Button, Card, Empty, Row } from '../ui';
+import { glass, themed, useColors } from '../theme';
 
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
 const labels = { due: 'К оплате', expected: 'Ожидается', booked: 'Проведено', planned: 'Запланировано' };
 
 export default function CalendarScreen({ data, onAsk, recurringOpen, onRecurring, onPlanned }) {
+    const styles = useStyles();
+    const colors = useColors();
     const today = data.company.business_date;
     const [day, setDay] = useState(today);
     const events = useMemo(() => calendarEvents(data), [data]);
@@ -19,7 +22,7 @@ export default function CalendarScreen({ data, onAsk, recurringOpen, onRecurring
     return (
         <>
             <Pressable style={({ pressed }) => [styles.recurring, pressed && { opacity: 0.7 }]} onPress={() => onRecurring(true)} accessibilityRole="button">
-                <View style={styles.recurringIcon}><Feather name="repeat" size={18} color={colors.white} /></View>
+                <View style={styles.recurringIcon}><Feather name="repeat" size={18} color={colors.onAccent} /></View>
                 <View style={{ flex: 1 }}>
                     <Text style={styles.recurringTitle}>Регулярные платежи</Text>
                     <Text style={styles.recurringText}>Найти в выписке и запланировать на следующий месяц</Text>
@@ -85,8 +88,8 @@ export default function CalendarScreen({ data, onAsk, recurringOpen, onRecurring
     );
 }
 
-const styles = StyleSheet.create({
-    recurring: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 14, borderRadius: 18, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
+const useStyles = themed((colors) => ({
+    recurring: { ...glass(colors, 22), flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, marginBottom: 14 },
     recurringIcon: { width: 40, height: 40, borderRadius: 12, backgroundColor: colors.planned, alignItems: 'center', justifyContent: 'center' },
     recurringTitle: { color: colors.ink, fontWeight: '700', fontSize: 15 },
     recurringText: { color: colors.muted, fontSize: 13, marginTop: 2 },
@@ -96,13 +99,13 @@ const styles = StyleSheet.create({
     weekday: { width: `${100 / 7}%`, textAlign: 'center', color: colors.muted, fontSize: 12, marginBottom: 6 },
     cell: { width: `${100 / 7}%`, alignItems: 'center', paddingVertical: 4, minHeight: 48 },
     dayBubble: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-    dayActive: { backgroundColor: colors.deep },
-    dayToday: { borderWidth: 1.5, borderColor: colors.deep },
+    dayActive: { backgroundColor: colors.lime },
+    dayToday: { borderWidth: 1.5, borderColor: colors.ink },
     dayText: { color: colors.ink, fontWeight: '600' },
-    dayTextActive: { color: colors.white },
+    dayTextActive: { color: colors.onLime, fontWeight: '800' },
     dots: { flexDirection: 'row', gap: 3, height: 6, marginTop: 2 },
     dot: { width: 6, height: 6, borderRadius: 3 },
     legend: { flexDirection: 'row', gap: 14, marginVertical: 10, flexWrap: 'wrap' },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 6 },
     legendText: { color: colors.muted, fontSize: 13 },
-});
+}));

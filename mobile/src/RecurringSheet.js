@@ -1,9 +1,10 @@
 import Feather from '@expo/vector-icons/Feather';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { api, post } from './api';
 import { dateLabel, formatMoney } from './format';
-import { Button, colors } from './ui';
+import { Button } from './ui';
+import { glass, themed, useColors } from './theme';
 
 const monthsNominative = ['январь', 'февраль', 'март', 'апрель', 'май', 'июнь', 'июль', 'август', 'сентябрь', 'октябрь', 'ноябрь', 'декабрь'];
 const daysIn = (month) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
@@ -12,6 +13,8 @@ const toMinor = (text) => Math.round(Number(text.replace(/\s/g, '').replace(',',
 
 // Recurring payments the server found in the statement; the user checks dates and amounts and adds them to the calendar.
 export default function RecurringSheet({ accountId, onClose, onPlanned }) {
+    const styles = useStyles();
+    const colors = useColors();
     const [found, setFound] = useState(null);
     const [drafts, setDrafts] = useState({});
     const [planned, setPlanned] = useState([]);
@@ -73,7 +76,7 @@ export default function RecurringSheet({ accountId, onClose, onPlanned }) {
                         <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Закрыть"><Feather name="x" size={22} color={colors.ink} /></Pressable>
                     </View>
                     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">
-                        {!found && !error ? <ActivityIndicator color={colors.deep} /> : null}
+                        {!found && !error ? <ActivityIndicator color={colors.ink} /> : null}
                         {found && !found.suggestions.length ? <Text style={styles.muted}>В выписке нет платежей, которые повторяются каждый месяц.</Text> : null}
                         {found?.suggestions.length ? (
                             <Button title="Добавить все в календарь" onPress={guard(async () => {
@@ -132,30 +135,30 @@ export default function RecurringSheet({ accountId, onClose, onPlanned }) {
     );
 }
 
-const styles = StyleSheet.create({
-    backdrop: { flex: 1, backgroundColor: 'rgba(19, 30, 51, 0.45)', justifyContent: 'flex-end' },
-    sheet: { backgroundColor: colors.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '92%', paddingBottom: 24 },
+const useStyles = themed((colors) => ({
+    backdrop: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' },
+    sheet: { backgroundColor: colors.sheet, borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '92%', paddingBottom: 24 },
     head: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 18, paddingBottom: 8 },
     title: { fontSize: 18, fontWeight: '800', color: colors.ink },
     subtitle: { color: colors.muted, fontSize: 13, marginTop: 2 },
     body: { paddingHorizontal: 18, gap: 12, paddingBottom: 12 },
-    item: { backgroundColor: colors.white, borderRadius: 18, borderWidth: 1, borderColor: colors.line, padding: 14, gap: 8 },
+    item: { ...glass(colors, 20), padding: 14, gap: 8 },
     itemAdded: { borderColor: colors.planned },
     itemHead: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },
     itemTitle: { color: colors.ink, fontWeight: '700', fontSize: 16 },
     muted: { color: colors.muted, fontSize: 13 },
-    badge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: '#efeafd' },
+    badge: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999, backgroundColor: colors.plannedBg },
     badgeText: { color: colors.planned, fontSize: 12, fontWeight: '700' },
-    note: { color: '#2b4f86', backgroundColor: '#e8f0fb', borderRadius: 10, padding: 8, fontSize: 13, overflow: 'hidden' },
+    note: { color: colors.info, backgroundColor: colors.infoBg, borderRadius: 10, padding: 8, fontSize: 13, overflow: 'hidden' },
     warning: { color: colors.warning, backgroundColor: colors.warningBg, borderRadius: 10, padding: 8, fontSize: 13, overflow: 'hidden' },
     fields: { flexDirection: 'row', gap: 8 },
     field: { flex: 1, gap: 4 },
     label: { color: colors.muted, fontSize: 12, fontWeight: '600' },
-    input: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 12, fontSize: 16, color: colors.ink, backgroundColor: colors.bg },
+    input: { minHeight: 44, borderRadius: 12, borderWidth: 1, borderColor: colors.line, paddingHorizontal: 12, fontSize: 16, color: colors.ink, backgroundColor: colors.field },
     sourcesToggle: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 32 },
     link: { color: colors.planned, fontWeight: '600', fontSize: 13 },
     source: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     sourceAmount: { color: colors.ink, fontWeight: '600', fontSize: 13 },
     actions: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
     error: { color: colors.error, textAlign: 'center' },
-});
+}));

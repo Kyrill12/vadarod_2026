@@ -1,17 +1,19 @@
 import Feather from '@expo/vector-icons/Feather';
 import { requireOptionalNativeModule } from 'expo';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { api, post } from './api';
 import { dateLabel, formatMoney } from './format';
-import { Button, colors } from './ui';
+import { Button } from './ui';
+import { themed, useColors } from './theme';
 
 // The incoming SMS is simulated: the server returns its text and the sheet shows it like a phone notification.
 function IncomingSms({ sms }) {
+    const styles = useStyles();
     return (
         <View style={styles.sms}>
             <View style={styles.smsHead}>
-                <Feather name="message-square" size={14} color="#c9d3e3" />
+                <Feather name="message-square" size={14} color="#c4cfe0" />
                 <Text style={styles.smsMeta}>SMS · {sms.to} · сейчас</Text>
             </View>
             <Text style={styles.smsText}>{sms.text}</Text>
@@ -20,6 +22,8 @@ function IncomingSms({ sms }) {
 }
 
 function DigitsInput({ value, onChange, onSubmit, secret, autoFocus = true }) {
+    const styles = useStyles();
+    const colors = useColors();
     return (
         <TextInput style={styles.code} value={value} onChangeText={(text) => onChange(text.replace(/\D/g, '').slice(0, 6))}
             placeholder="••••••" placeholderTextColor={colors.muted} keyboardType="number-pad" maxLength={6}
@@ -31,6 +35,8 @@ function DigitsInput({ value, onChange, onSubmit, secret, autoFocus = true }) {
 // Confirms a draft either with a digital signature unlocked by the signing PIN or with an SMS code.
 // With executeOn the same confirmation approves an autopayment the server makes on that date.
 export default function ConfirmSheet({ order, accountId, executeOn = null, itemId = null, onClose, onDone }) {
+    const styles = useStyles();
+    const colors = useColors();
     const scope = { accountId, ...(executeOn && { executeOn }) };
     const finish = (proof) => post(`/api/orders/${order.id}/${executeOn ? 'approve' : 'confirm'}`, { ...scope, ...(itemId && { itemId }), ...proof });
     const [signing, setSigning] = useState(null);
@@ -163,7 +169,7 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
                                 {signing ? (
                                     <>
                                         <Text style={styles.label}>Что будет подписано</Text>
-                                        {challenge ? <Text style={styles.signed}>{challenge.text}</Text> : <ActivityIndicator color={colors.deep} />}
+                                        {challenge ? <Text style={styles.signed}>{challenge.text}</Text> : <ActivityIndicator color={colors.ink} />}
                                     </>
                                 ) : null}
                                 {signing && hasKey ? (
@@ -218,24 +224,24 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
     );
 }
 
-const styles = StyleSheet.create({
-    backdrop: { flex: 1, backgroundColor: 'rgba(19, 30, 51, 0.45)', justifyContent: 'flex-end' },
-    sheet: { backgroundColor: colors.bg, borderTopLeftRadius: 24, borderTopRightRadius: 24, maxHeight: '92%', paddingBottom: 24 },
+const useStyles = themed((colors) => ({
+    backdrop: { flex: 1, backgroundColor: colors.overlay, justifyContent: 'flex-end' },
+    sheet: { backgroundColor: colors.sheet, borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '92%', paddingBottom: 24 },
     head: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', padding: 18, paddingBottom: 8 },
     title: { fontSize: 18, fontWeight: '800', color: colors.ink },
     body: { paddingHorizontal: 18, gap: 12, paddingBottom: 12 },
-    summary: { backgroundColor: colors.deep, borderRadius: 16, padding: 16 },
-    amount: { color: colors.white, fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
-    payee: { color: '#c9d3e3', marginTop: 4 },
+    summary: { backgroundColor: colors.hero, borderRadius: 22, padding: 18, borderWidth: 1, borderColor: colors.heroBorder },
+    amount: { color: colors.heroInk, fontSize: 28, fontWeight: '800', letterSpacing: -0.5 },
+    payee: { color: colors.heroMuted, marginTop: 4 },
     label: { color: colors.muted, fontWeight: '600' },
     signed: { fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }), fontSize: 12, lineHeight: 18,
-        color: colors.ink, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, borderRadius: 12, padding: 12 },
+        color: colors.ink, backgroundColor: colors.field, borderWidth: 1, borderColor: colors.line, borderRadius: 12, padding: 12 },
     hint: { color: colors.muted, fontSize: 13, textAlign: 'center' },
     sms: { backgroundColor: '#1f2b40', borderRadius: 16, padding: 12, gap: 6 },
     smsHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-    smsMeta: { color: '#c9d3e3', fontSize: 12 },
-    smsText: { color: colors.white, fontSize: 15, lineHeight: 21 },
-    code: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, borderRadius: 14, fontSize: 28, letterSpacing: 10,
+    smsMeta: { color: '#c4cfe0', fontSize: 12 },
+    smsText: { color: '#ffffff', fontSize: 15, lineHeight: 21 },
+    code: { backgroundColor: colors.field, borderWidth: 1, borderColor: colors.line, borderRadius: 14, fontSize: 28, letterSpacing: 10,
         textAlign: 'center', paddingVertical: 12, color: colors.ink, fontWeight: '700' },
     error: { color: colors.error, textAlign: 'center' },
-});
+}));

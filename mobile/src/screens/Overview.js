@@ -1,7 +1,9 @@
-import { StyleSheet, Text, View } from 'react-native';
+import { Text, View } from 'react-native';
+import Svg, { Circle } from 'react-native-svg';
 import { monthEnd } from '../calendar';
 import { dateLabel, formatMoney, unpaid } from '../format';
-import { Card, Empty, TransactionRow, colors } from '../ui';
+import { themed, useColors } from '../theme';
+import { Card, Empty, TransactionRow } from '../ui';
 import UpcomingPayments, { DemoClock } from '../UpcomingPayments';
 
 // Mirrors financeAgent.freeFunds on the server: everything due this month, expected receipts kept apart.
@@ -15,31 +17,56 @@ function freeFunds(data, account) {
         expectedMinor: expected.reduce((sum, receipt) => sum + receipt.amount_minor, 0) };
 }
 
+// Share of the balance that stays free after this month's bills.
+function FreeRing({ share }) {
+    const colors = useColors();
+    const styles = useStyles();
+    const radius = 24;
+    const length = 2 * Math.PI * radius;
+    return (
+        <View style={styles.ring} accessibilityLabel={`Свободно ${share}% баланса`}>
+            <Svg width={56} height={56} style={styles.ringSvg}>
+                <Circle cx={28} cy={28} r={radius} stroke="rgba(255,255,255,0.16)" strokeWidth={7} fill="none" />
+                <Circle cx={28} cy={28} r={radius} stroke={colors.lime} strokeWidth={7} fill="none" strokeLinecap="round"
+                    strokeDasharray={`${(length * share) / 100} ${length}`} transform="rotate(-90 28 28)" />
+            </Svg>
+            <Text style={styles.ringText}>{share}%</Text>
+        </View>
+    );
+}
+
 export default function Overview({ data, account, onOpen, autopay, onApprove, onCancelAutopay, onClock }) {
+    const styles = useStyles();
+    const colors = useColors();
     const funds = freeFunds(data, account);
     const { summary } = data;
+    const balance = account.available_balance_minor;
+    const share = balance > 0 ? Math.max(0, Math.min(100, Math.round((funds.free / balance) * 100))) : 0;
     return (
         <>
             <DemoClock today={data.company.business_date} onClock={onClock} />
-            <View style={styles.balance}>
-                <Text style={styles.balanceLabel}>Доступный баланс</Text>
-                <Text style={styles.balanceValue} adjustsFontSizeToFit numberOfLines={1}>{formatMoney(account.available_balance_minor)}</Text>
-                <Text style={styles.balanceFooter}>
-                    {account.name}{account.held_minor ? ` · удержано ${formatMoney(account.held_minor)}` : ''}
-                </Text>
+            <View style={styles.hero}>
+                <View>
+                    <Text style={styles.heroLabel}>Доступно · {account.name}</Text>
+                    <Text style={styles.balanceValue} adjustsFontSizeToFit numberOfLines={1}>{formatMoney(balance)}</Text>
+                    {account.held_minor ? <Text style={styles.heroLabel}>Удержано {formatMoney(account.held_minor)}</Text> : null}
+                </View>
+                <View style={styles.free}>
+                    <View style={{ flex: 1 }}>
+                        <Text style={styles.freeLabel}>Свободно до {dateLabel(funds.periodEnd)}</Text>
+                        <Text style={[styles.freeValue, funds.free < 0 && { color: colors.heroError }]} adjustsFontSizeToFit numberOfLines={1}>
+                            {funds.free < 0 ? `Не хватает ${formatMoney(-funds.free)}` : formatMoney(funds.free)}
+                        </Text>
+                    </View>
+                    <FreeRing share={share} />
+                </View>
+                <View style={styles.heroFooter}>
+                    <Text style={styles.heroNote}>
+                        {funds.dueCount ? `Обязательные −${formatMoney(funds.dueMinor)}` : 'Обязательных платежей нет'}
+                    </Text>
+                    {funds.expectedMinor ? <Text style={styles.heroNote}>Ожидается +{formatMoney(funds.expectedMinor)} — тратить после зачисления</Text> : null}
+                </View>
             </View>
-
-            <Card title={`Свободно до ${dateLabel(funds.periodEnd)}`}>
-                <Text style={[styles.free, funds.free < 0 && { color: colors.error }]}>
-                    {funds.free < 0 ? `Не хватает ${formatMoney(-funds.free)}` : formatMoney(funds.free)}
-                </Text>
-                <Text style={styles.freeNote}>
-                    {funds.dueCount ? `Обязательные платежи: ${formatMoney(funds.dueMinor)}` : 'Обязательных платежей нет'}
-                </Text>
-                {funds.expectedMinor ? (
-                    <Text style={styles.freeNote}>Ожидается поступление {formatMoney(funds.expectedMinor)} — тратить после зачисления</Text>
-                ) : null}
-            </Card>
 
             {autopay ? <UpcomingPayments autopay={autopay} onApprove={onApprove} onCancel={onCancelAutopay} /> : null}
 
@@ -59,6 +86,7 @@ export default function Overview({ data, account, onOpen, autopay, onApprove, on
 }
 
 function Metric({ label, value, color }) {
+    const styles = useStyles();
     return (
         <View style={styles.metric}>
             <Text style={styles.metricLabel}>{label}</Text>
@@ -67,14 +95,21 @@ function Metric({ label, value, color }) {
     );
 }
 
-const styles = StyleSheet.create({
-    balance: { backgroundColor: colors.deep, borderRadius: 22, padding: 20, marginBottom: 14 },
-    balanceLabel: { color: '#a8b5cb', fontSize: 14 },
-    balanceValue: { color: colors.white, fontSize: 34, fontWeight: '800', marginVertical: 6, letterSpacing: -1 },
-    balanceFooter: { color: '#c9d3e3', fontSize: 13 },
-    free: { fontSize: 26, fontWeight: '800', color: colors.success, letterSpacing: -0.5 },
-    freeNote: { color: colors.muted, marginTop: 4 },
-    metric: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
+const useStyles = themed((colors) => ({
+    hero: { gap: 14, padding: 22, borderRadius: 32, marginBottom: 14, backgroundColor: colors.hero, borderWidth: 1, borderColor: colors.heroBorder,
+        shadowColor: colors.shadow, shadowOpacity: 0.28, shadowRadius: 24, shadowOffset: { width: 0, height: 14 }, elevation: 6 },
+    heroLabel: { color: colors.heroMuted, fontSize: 13, fontWeight: '600' },
+    balanceValue: { color: colors.heroInk, fontSize: 38, fontWeight: '800', marginTop: 2, letterSpacing: -1.4 },
+    free: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 20,
+        backgroundColor: colors.heroInset, borderWidth: 1, borderColor: colors.heroInsetBorder },
+    freeLabel: { color: colors.heroLime, fontSize: 12, fontWeight: '600' },
+    freeValue: { color: colors.lime, fontSize: 24, fontWeight: '800', letterSpacing: -0.7 },
+    ring: { width: 56, height: 56, alignItems: 'center', justifyContent: 'center' },
+    ringSvg: { position: 'absolute' },
+    ringText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
+    heroFooter: { gap: 2 },
+    heroNote: { color: colors.heroMuted, fontSize: 12 },
+    metric: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.line },
     metricLabel: { color: colors.muted, fontSize: 15 },
     metricValue: { color: colors.ink, fontWeight: '700', fontSize: 15 },
-});
+}));

@@ -3,13 +3,15 @@ import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioRecorder } fr
 import { File } from 'expo-file-system';
 import * as Speech from 'expo-speech';
 import { useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { api, post } from './api';
-import { colors } from './ui';
+import { themed, useColors } from './theme';
 
 const recordingMs = 7000;
 
 export default function VoiceCommand({ disabled, onSend }) {
+    const styles = useStyles();
+    const colors = useColors();
     const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
     const [phase, setPhase] = useState('idle');
     const [error, setError] = useState('');
@@ -110,7 +112,7 @@ export default function VoiceCommand({ disabled, onSend }) {
                 accessibilityHint={recording ? 'Отправляет запись для распознавания' : 'Записывает и отправляет короткую команду'}
                 disabled={locked} onPress={recording ? () => finish(session.current) : start}
                 style={[styles.button, recording && styles.recording, locked && styles.locked]}>
-                <Feather name={recording ? 'square' : 'mic'} size={22} color={recording ? colors.white : colors.deep} />
+                <Feather name={recording ? 'square' : 'mic'} size={22} color={recording ? colors.heroInk : colors.onLime} />
                 <Text style={[styles.label, recording && styles.recordingLabel]}>{label}</Text>
             </Pressable>
             {error ? <Text accessibilityLiveRegion="polite" style={styles.error}>{error}</Text> : null}
@@ -118,13 +120,13 @@ export default function VoiceCommand({ disabled, onSend }) {
     );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((colors) => ({
     area: { paddingHorizontal: 16, paddingBottom: 8, gap: 4 },
-    button: { minHeight: 52, borderRadius: 16, backgroundColor: colors.green, flexDirection: 'row',
+    button: { minHeight: 52, borderRadius: 999, backgroundColor: colors.lime, flexDirection: 'row',
         gap: 10, alignItems: 'center', justifyContent: 'center' },
-    label: { color: colors.deep, fontWeight: '700' },
-    recording: { backgroundColor: colors.deep },
-    recordingLabel: { color: colors.white },
+    label: { color: colors.onLime, fontWeight: '700' },
+    recording: { backgroundColor: colors.hero },
+    recordingLabel: { color: colors.heroInk },
     locked: { opacity: 0.55 },
     error: { color: colors.error },
-});
+}));

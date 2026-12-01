@@ -1,11 +1,13 @@
 import Feather from '@expo/vector-icons/Feather';
 import { requireOptionalNativeModule } from 'expo';
 import { lazy, Suspense, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import ChatCard from '../ChatCard';
-import { OrderCard, colors } from '../ui';
+import { OrderCard } from '../ui';
+import { glass, themed, useColors } from '../theme';
 
 function VoiceUnavailable() {
+    const styles = useStyles();
     return <Text style={styles.note}>В этой сборке модуль голосового ввода недоступен.</Text>;
 }
 
@@ -26,6 +28,8 @@ const prompts = [
 ];
 
 export default function Assistant({ account, messages, pending, onSend, onOrderAction, onOpen }) {
+    const styles = useStyles();
+    const colors = useColors();
     const [text, setText] = useState('');
     const list = useRef(null);
 
@@ -69,7 +73,7 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                     submitBehavior="submit" />
                 <Pressable style={[styles.send, (!text.trim() || pending) && { opacity: 0.4 }]} onPress={() => submit()}
                     disabled={!text.trim() || pending} accessibilityLabel="Отправить сообщение">
-                    <Feather name="send" size={20} color={colors.deep} />
+                    <Feather name="send" size={20} color={colors.onLime} />
                 </Pressable>
             </View>
             <Text style={styles.note}>Платежи проводятся в песочнице.</Text>
@@ -77,7 +81,7 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
     );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((colors) => ({
     screen: { flex: 1 },
     list: { flex: 1 },
     listContent: { padding: 16, gap: 10 },
@@ -85,16 +89,16 @@ const styles = StyleSheet.create({
     botWrap: { alignItems: 'stretch' },
     userWrap: { alignItems: 'flex-end' },
     bubble: { borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, maxWidth: '88%' },
-    bot: { backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line, alignSelf: 'flex-start' },
-    user: { backgroundColor: colors.deep },
+    bot: { ...glass(colors, 20), alignSelf: 'flex-start' },
+    user: { backgroundColor: colors.hero, borderWidth: 1, borderColor: colors.heroBorder },
     botText: { color: colors.ink, fontSize: 15, lineHeight: 21 },
-    userText: { color: colors.white, fontSize: 15, lineHeight: 21 },
+    userText: { color: colors.heroInk, fontSize: 15, lineHeight: 21 },
     prompts: { flexGrow: 0 },
     promptsContent: { paddingHorizontal: 16, gap: 8, paddingBottom: 8 },
-    chip: { borderRadius: 999, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, paddingHorizontal: 14, paddingVertical: 8 },
+    chip: { borderRadius: 999, borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.surface, paddingHorizontal: 14, paddingVertical: 9 },
     chipText: { color: colors.ink, fontWeight: '600', fontSize: 13 },
     composer: { flexDirection: 'row', gap: 8, paddingHorizontal: 16, alignItems: 'center' },
-    input: { flex: 1, minHeight: 46, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white, paddingHorizontal: 14, fontSize: 16, color: colors.ink },
-    send: { width: 46, height: 46, borderRadius: 14, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center' },
+    input: { flex: 1, minHeight: 46, borderRadius: 999, borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.field, paddingHorizontal: 18, paddingHorizontal: 14, fontSize: 16, color: colors.ink },
+    send: { width: 46, height: 46, borderRadius: 23, backgroundColor: colors.lime, alignItems: 'center', justifyContent: 'center' },
     note: { color: colors.muted, fontSize: 12, textAlign: 'center', paddingVertical: 6 },
-});
+}));

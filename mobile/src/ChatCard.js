@@ -1,12 +1,18 @@
 import { StyleSheet, Text, View } from 'react-native';
-import { Button, colors } from './ui';
+import { Button } from './ui';
+import { glass, themed, useColors } from './theme';
 
-const toneColors = { positive: colors.success, negative: colors.error, warning: colors.warning, info: '#2b4f86' };
-const badgeBackgrounds = { warning: '#fff1de', info: '#e8f0fb' };
-const heroBackgrounds = { positive: '#e6f5ec', negative: '#fdecea' };
+const palette = (colors) => ({
+    toneColors: { positive: colors.success, negative: colors.error, warning: colors.warning, info: colors.info },
+    badgeBackgrounds: { warning: colors.warningBg, info: colors.infoBg },
+    heroBackgrounds: { positive: colors.successBg, negative: colors.errorBg },
+});
 
 // Structured answer from the assistant; the server sends money already formatted.
 export default function ChatCard({ card, onPrompt, onOpen }) {
+    const styles = useStyles();
+    const colors = useColors();
+    const { toneColors, badgeBackgrounds, heroBackgrounds } = palette(colors);
     const heroTone = card.hero?.tone;
     return (
         <View style={styles.card}>
@@ -55,12 +61,12 @@ export default function ChatCard({ card, onPrompt, onOpen }) {
     );
 }
 
-const styles = StyleSheet.create({
-    card: { backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 14, gap: 10, marginTop: 8 },
+const useStyles = themed((colors) => ({
+    card: { ...glass(colors, 20), padding: 14, gap: 10, marginTop: 8 },
     title: { color: colors.muted, fontWeight: '700', fontSize: 14 },
-    hero: { backgroundColor: colors.deep, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12 },
-    heroLabel: { color: '#a8b5cb', fontSize: 13 },
-    heroValue: { color: colors.white, fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginTop: 2 },
+    hero: { backgroundColor: colors.hero, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12 },
+    heroLabel: { color: colors.heroMuted, fontSize: 13 },
+    heroValue: { color: colors.lime, fontSize: 26, fontWeight: '800', letterSpacing: -0.5, marginTop: 2 },
     item: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10, paddingTop: 8 },
     divider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
     itemCopy: { flex: 1, minWidth: 0, gap: 2 },
@@ -74,4 +80,4 @@ const styles = StyleSheet.create({
     rowValue: { color: colors.ink, fontWeight: '700', fontSize: 14, textAlign: 'right' },
     note: { borderRadius: 10, paddingHorizontal: 10, paddingVertical: 8, fontSize: 13, overflow: 'hidden' },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
-});
+}));

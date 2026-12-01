@@ -2,14 +2,12 @@ import Feather from '@expo/vector-icons/Feather';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { categories, dateLabel, formatMoney, orderStatuses, signedMoney } from './format';
+import { glass, themed, useColors } from './theme';
 
-export const colors = {
-    bg: '#f4f6f9', white: '#fff', ink: '#17243b', muted: '#586780', line: '#e1e7ee',
-    green: '#c9f477', deep: '#131e33', success: '#136445', warning: '#81430c', warningBg: '#fff4e5',
-    error: '#b42318', due: '#d97706', expected: '#2563eb', booked: '#136445', planned: '#6d4fd6',
-};
+export { useColors } from './theme';
 
 export function Card({ title, action, onAction, children, style }) {
+    const styles = useStyles();
     return (
         <View style={[styles.card, style]}>
             {title ? (
@@ -23,9 +21,13 @@ export function Card({ title, action, onAction, children, style }) {
     );
 }
 
-export const Empty = ({ children }) => <Text style={styles.empty}>{children}</Text>;
+export function Empty({ children }) {
+    return <Text style={useStyles().empty}>{children}</Text>;
+}
 
 export function Button({ title, onPress, kind = 'primary', disabled, small }) {
+    const styles = useStyles();
+    const colors = useColors();
     const [busy, setBusy] = useState(false);
     async function press() {
         if (busy) return;
@@ -41,16 +43,18 @@ export function Button({ title, onPress, kind = 'primary', disabled, small }) {
         <Pressable onPress={press} disabled={disabled || busy} accessibilityRole="button"
             style={({ pressed }) => [styles.button, kind === 'primary' && styles.buttonPrimary, small && styles.buttonSmall,
                 (pressed || busy || disabled) && styles.pressed]}>
-            {busy ? <ActivityIndicator color={kind === 'primary' ? colors.deep : colors.ink} /> : <Text style={textStyle}>{title}</Text>}
+            {busy ? <ActivityIndicator color={kind === 'primary' ? colors.onLime : colors.ink} /> : <Text style={textStyle}>{title}</Text>}
         </Pressable>
     );
 }
 
 export function Row({ icon, iconColor, title, subtitle, subtitleColor, amount, amountColor, note, children }) {
+    const styles = useStyles();
+    const colors = useColors();
     return (
         <View style={styles.row}>
             <View style={[styles.avatar, iconColor && { backgroundColor: iconColor }]}>
-                <Feather name={icon} size={18} color={iconColor ? colors.white : colors.ink} />
+                <Feather name={icon} size={18} color={iconColor ? colors.onAccent : colors.ink} />
             </View>
             <View style={styles.rowCopy}>
                 <Text style={styles.rowTitle} numberOfLines={1}>{title}</Text>
@@ -66,6 +70,7 @@ export function Row({ icon, iconColor, title, subtitle, subtitleColor, amount, a
 }
 
 export function TransactionRow({ entry }) {
+    const colors = useColors();
     const incoming = entry.amount_minor > 0;
     return (
         <Row icon={incoming ? 'arrow-down-left' : 'arrow-up-right'} iconColor={incoming ? colors.success : null}
@@ -77,6 +82,8 @@ export function TransactionRow({ entry }) {
 }
 
 export function OrderCard({ order, onAction }) {
+    const styles = useStyles();
+    const colors = useColors();
     return (
         <View style={styles.order}>
             <Text style={styles.orderTitle}>{formatMoney(order.amount_minor)} · {order.counterparty_name}</Text>
@@ -98,29 +105,29 @@ export function OrderCard({ order, onAction }) {
     );
 }
 
-export const styles = StyleSheet.create({
-    card: { backgroundColor: colors.white, borderRadius: 18, padding: 16, borderWidth: 1, borderColor: colors.line, marginBottom: 14 },
+const useStyles = themed((colors) => ({
+    card: { ...glass(colors, 24), padding: 16, marginBottom: 14 },
     cardHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
-    cardTitle: { fontSize: 17, fontWeight: '700', color: colors.ink },
+    cardTitle: { fontSize: 17, fontWeight: '800', color: colors.ink, letterSpacing: -0.3 },
     link: { color: colors.muted, fontWeight: '600' },
     empty: { color: colors.muted, paddingVertical: 12 },
-    button: { minHeight: 44, paddingHorizontal: 16, borderRadius: 12, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line, backgroundColor: colors.white },
-    buttonPrimary: { backgroundColor: colors.green, borderColor: colors.green },
-    buttonSmall: { minHeight: 34, paddingHorizontal: 12 },
+    button: { minHeight: 44, paddingHorizontal: 18, borderRadius: 999, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.surfaceBorder, backgroundColor: colors.surface },
+    buttonPrimary: { backgroundColor: colors.lime, borderColor: colors.lime },
+    buttonSmall: { minHeight: 36, paddingHorizontal: 14 },
     buttonText: { color: colors.ink, fontWeight: '600' },
-    buttonPrimaryText: { color: colors.deep, fontWeight: '700' },
+    buttonPrimaryText: { color: colors.onLime, fontWeight: '700' },
     pressed: { opacity: 0.6 },
     row: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, gap: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
-    avatar: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
+    avatar: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.avatar, alignItems: 'center', justifyContent: 'center' },
     rowCopy: { flex: 1, minWidth: 0 },
     rowTitle: { color: colors.ink, fontWeight: '600', fontSize: 15 },
     rowSubtitle: { color: colors.muted, fontSize: 13, marginTop: 2 },
     rowMoney: { alignItems: 'flex-end', gap: 4 },
     amount: { color: colors.ink, fontWeight: '700', fontSize: 15 },
-    order: { backgroundColor: colors.white, borderRadius: 16, borderWidth: 1, borderColor: colors.line, padding: 14, gap: 6, marginTop: 8 },
+    order: { ...glass(colors, 20), padding: 14, gap: 6, marginTop: 8 },
     orderTitle: { fontSize: 16, fontWeight: '700', color: colors.ink },
     warning: { flexDirection: 'row', gap: 6, alignItems: 'flex-start', backgroundColor: colors.warningBg, borderRadius: 10, padding: 8 },
     warningText: { flex: 1, color: colors.warning, fontSize: 13 },
     errorText: { color: colors.error, fontSize: 13 },
     orderActions: { flexDirection: 'row', gap: 8, marginTop: 6, flexWrap: 'wrap' },
-});
+}));

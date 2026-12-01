@@ -1,18 +1,21 @@
 import Feather from '@expo/vector-icons/Feather';
 import { StyleSheet, Text, View } from 'react-native';
 import { dateLabel, formatMoney } from './format';
-import { Button, Card, Empty, colors } from './ui';
+import { Button, Card, Empty } from './ui';
+import { glass, themed, useColors } from './theme';
 
 const stages = { week: 'Напоминание за неделю', day: 'Завтра срок', today: 'Срок сегодня' };
-const verdicts = {
-    pay: { color: colors.success, background: '#e6f5ec', icon: 'check-circle' },
+const verdicts = (colors) => ({
+    pay: { color: colors.success, background: colors.successBg, icon: 'check-circle' },
     wait: { color: colors.warning, background: colors.warningBg, icon: 'clock' },
-    short: { color: colors.error, background: '#fdecea', icon: 'alert-triangle' },
-};
-const toneColors = { positive: colors.success, negative: colors.error, warning: colors.warning };
+    short: { color: colors.error, background: colors.errorBg, icon: 'alert-triangle' },
+});
+const toneColors = (colors) => ({ positive: colors.success, negative: colors.error, warning: colors.warning });
 
 // Demo clock: the sandbox has its own date, so the team can show reminders and autopayments in a few taps.
 export function DemoClock({ today, onClock }) {
+    const styles = useStyles();
+    const colors = useColors();
     return (
         <View style={styles.clock}>
             <Feather name="calendar" size={16} color={colors.muted} />
@@ -24,7 +27,10 @@ export function DemoClock({ today, onClock }) {
 }
 
 function Item({ item, onApprove, onCancel }) {
-    const verdict = item.analysis && verdicts[item.analysis.kind];
+    const styles = useStyles();
+    const colors = useColors();
+    const verdict = item.analysis && verdicts(colors)[item.analysis.kind];
+    const tones = toneColors(colors);
     const daysText = item.days_left > 0 ? `через ${item.days_left} дн.` : item.days_left === 0 ? 'сегодня' : `${dateLabel(item.date)}`;
     return (
         <View style={styles.item}>
@@ -49,7 +55,7 @@ function Item({ item, onApprove, onCancel }) {
                     {item.analysis.rows.map((row) => (
                         <View key={row.label} style={styles.row}>
                             <Text style={[styles.muted, { flex: 1 }]}>{row.label}</Text>
-                            <Text style={[styles.rowValue, toneColors[row.tone] && { color: toneColors[row.tone] }]}>{row.value}</Text>
+                            <Text style={[styles.rowValue, tones[row.tone] && { color: tones[row.tone] }]}>{row.value}</Text>
                         </View>
                     ))}
                     {item.analysis.notes.map((note) => (
@@ -91,14 +97,13 @@ export default function UpcomingPayments({ autopay, onApprove, onCancel }) {
     );
 }
 
-const styles = StyleSheet.create({
-    clock: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 16,
-        backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
+const useStyles = themed((colors) => ({
+    clock: { ...glass(colors, 999), flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14, paddingLeft: 14, paddingRight: 6, paddingVertical: 6 },
     clockText: { flex: 1, color: colors.muted, fontSize: 13 },
     clockDate: { color: colors.ink, fontWeight: '700' },
     item: { gap: 8, paddingVertical: 12, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line },
     itemHead: { flexDirection: 'row', gap: 10, alignItems: 'flex-start' },
-    stage: { alignSelf: 'flex-start', color: colors.planned, backgroundColor: '#efeafd', fontSize: 11, fontWeight: '700', borderRadius: 999,
+    stage: { alignSelf: 'flex-start', color: colors.planned, backgroundColor: colors.plannedBg, fontSize: 11, fontWeight: '700', borderRadius: 999,
         paddingHorizontal: 8, paddingVertical: 2, overflow: 'hidden', marginBottom: 4 },
     title: { color: colors.ink, fontSize: 15, fontWeight: '700' },
     muted: { color: colors.muted, fontSize: 13 },
@@ -108,9 +113,9 @@ const styles = StyleSheet.create({
     verdictText: { color: colors.ink, fontSize: 13, marginTop: 2 },
     row: { flexDirection: 'row', gap: 8 },
     rowValue: { color: colors.ink, fontWeight: '700', fontSize: 13 },
-    note: { color: '#2b4f86', backgroundColor: '#e8f0fb', borderRadius: 10, padding: 8, fontSize: 13, overflow: 'hidden' },
+    note: { color: colors.info, backgroundColor: colors.infoBg, borderRadius: 10, padding: 8, fontSize: 13, overflow: 'hidden' },
     noteWarning: { color: colors.warning, backgroundColor: colors.warningBg },
     failure: { color: colors.error, fontSize: 13 },
     statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     statusText: { flex: 1, fontWeight: '600', fontSize: 13 },
-});
+}));

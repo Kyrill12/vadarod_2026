@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, post } from './src/api';
 import ConfirmSheet from './src/ConfirmSheet';
@@ -12,27 +12,32 @@ import CalendarScreen from './src/screens/CalendarScreen';
 import History from './src/screens/History';
 import Overview from './src/screens/Overview';
 import Payments from './src/screens/Payments';
-import { Button, colors } from './src/ui';
+import { Backdrop, ThemeProvider, themed, useColors, useThemeToggle } from './src/theme';
+import { Button } from './src/ui';
 
+// The assistant has its own round button next to the bar, as in the lime glass design.
 const tabs = [
     ['overview', 'Обзор', 'grid'],
     ['history', 'Операции', 'clock'],
     ['payments', 'Платежи', 'credit-card'],
     ['calendar', 'Календарь', 'calendar'],
-    ['assistant', 'Помощник', 'message-circle'],
 ];
 const greeting = { id: 'hello', sender: 'assistant', text: 'Привет! Могу показать баланс и свободные деньги, найти счета к оплате или подготовить поручение.' };
 
 export default function App() {
     return (
         <SafeAreaProvider>
-            <StatusBar style="dark" />
-            <Main />
+            <ThemeProvider>
+                <Main />
+            </ThemeProvider>
         </SafeAreaProvider>
     );
 }
 
 function Main() {
+    const colors = useColors();
+    const styles = useStyles();
+    const theme = useThemeToggle();
     const insets = useSafeAreaInsets();
     const [tab, setTab] = useState('overview');
     const [accountId, setAccountId] = useState('acc_main');
@@ -203,15 +208,20 @@ function Main() {
 
     return (
         <View style={[styles.app, { paddingTop: insets.top }]}>
+            <StatusBar style={colors.scheme === 'dark' ? 'light' : 'dark'} />
+            <Backdrop />
             <View style={styles.header}>
                 <View style={styles.brand}>
-                    <View style={styles.brandIcon}><Feather name="trending-up" size={18} color={colors.deep} /></View>
-                    <View>
-                        <Text style={styles.brandName}>ФинПилот</Text>
-                        <Text style={styles.brandSub}>{data ? `${data.company.name} · ${dateLabel(data.company.business_date)}` : 'Банк для бизнеса'}</Text>
-                    </View>
+                    <Text style={styles.brandSub} numberOfLines={1}>{data ? `${data.company.name} · ${dateLabel(data.company.business_date)}` : 'Банк для бизнеса'}</Text>
+                    <Text style={styles.brandName}>ФинПилот</Text>
                 </View>
-                <View style={styles.sandbox}><View style={styles.sandboxDot} /><Text style={styles.sandboxText}>Песочница</Text></View>
+                <View style={styles.headerActions}>
+                    <View style={styles.sandbox}><View style={styles.sandboxDot} /><Text style={styles.sandboxText}>Песочница</Text></View>
+                    <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={theme.toggle}
+                        accessibilityRole="button" accessibilityLabel={theme.scheme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}>
+                        <Feather name={theme.scheme === 'dark' ? 'sun' : 'moon'} size={18} color={colors.ink} />
+                    </Pressable>
+                </View>
             </View>
             {data ? (
                 <View style={styles.accounts}>
@@ -233,7 +243,7 @@ function Main() {
                                 <Text style={styles.error}>{error}</Text>
                                 <Button title="Повторить" onPress={() => refresh(accountId)} />
                             </>
-                        ) : <ActivityIndicator size="large" color={colors.deep} />}
+                        ) : <ActivityIndicator size="large" color={colors.ink} />}
                     </View>
                 ) : tab === 'assistant' ? (
                     <Assistant key={accountId} account={account} messages={messages}
@@ -248,16 +258,23 @@ function Main() {
                 )}
             </KeyboardAvoidingView>
 
-            <View style={[styles.tabBar, { paddingBottom: Math.max(insets.bottom, 8) }]}>
-                {tabs.map(([key, label, icon]) => {
-                    const active = key === tab;
-                    return (
-                        <Pressable key={key} style={styles.tab} onPress={() => setTab(key)} accessibilityRole="tab" accessibilityState={{ selected: active }}>
-                            <Feather name={icon} size={22} color={active ? colors.deep : colors.muted} />
-                            <Text style={[styles.tabLabel, active && styles.tabLabelActive]}>{label}</Text>
-                        </Pressable>
-                    );
-                })}
+            <View style={[styles.dock, { paddingBottom: Math.max(insets.bottom, 12) }]}>
+                <View style={styles.tabBar} accessibilityRole="tablist">
+                    {tabs.map(([key, label, icon]) => {
+                        const active = key === tab;
+                        return (
+                            <Pressable key={key} style={[styles.tab, active && styles.tabActive]} onPress={() => setTab(key)}
+                                accessibilityRole="tab" accessibilityState={{ selected: active }}>
+                                <Feather name={icon} size={20} color={active ? colors.onLime : colors.barInactive} />
+                                <Text style={[styles.tabLabel, active && styles.tabLabelActive]} numberOfLines={1}>{label}</Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
+                <Pressable style={[styles.assistantButton, tab === 'assistant' && styles.assistantActive]} onPress={() => setTab('assistant')}
+                    accessibilityRole="tab" accessibilityLabel="Помощник" accessibilityState={{ selected: tab === 'assistant' }}>
+                    <Feather name="mic" size={24} color={colors.onLime} />
+                </Pressable>
             </View>
             {confirming ? (
                 <ConfirmSheet order={confirming.order} accountId={confirming.order.account_id} executeOn={confirming.executeOn}
@@ -267,27 +284,38 @@ function Main() {
     );
 }
 
-const styles = StyleSheet.create({
+const useStyles = themed((colors) => ({
     app: { flex: 1, backgroundColor: colors.bg },
-    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 16, paddingVertical: 10 },
-    brand: { flexDirection: 'row', alignItems: 'center', gap: 10, flexShrink: 1 },
-    brandIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: colors.green, alignItems: 'center', justifyContent: 'center' },
-    brandName: { fontSize: 19, fontWeight: '800', color: colors.ink, letterSpacing: -0.5 },
-    brandSub: { fontSize: 12, color: colors.muted },
-    sandbox: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: colors.white, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, borderWidth: 1, borderColor: colors.line },
-    sandboxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#22c55e' },
+    header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 10 },
+    brand: { flexShrink: 1 },
+    brandName: { fontSize: 28, fontWeight: '800', color: colors.ink, letterSpacing: -0.9 },
+    brandSub: { fontSize: 13, fontWeight: '600', color: colors.muted },
+    sandbox: { ...glassPill(colors), flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 36 },
+    sandboxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.lime },
     sandboxText: { fontSize: 12, color: colors.ink, fontWeight: '600' },
+    headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+    themeButton: { ...glassPill(colors), width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     accounts: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 16, gap: 8, paddingBottom: 10 },
-    accountChip: { borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.line },
-    accountChipActive: { backgroundColor: colors.deep, borderColor: colors.deep },
-    accountText: { color: colors.ink, fontWeight: '600', fontSize: 13 },
-    accountTextActive: { color: colors.white },
+    accountChip: { ...glassPill(colors), paddingHorizontal: 16, minHeight: 40, justifyContent: 'center' },
+    accountChipActive: { backgroundColor: colors.chipActive, borderColor: colors.chipActive },
+    accountText: { color: colors.ink, fontWeight: '600', fontSize: 14 },
+    accountTextActive: { color: colors.onChipActive },
     body: { flex: 1 },
     content: { padding: 16, paddingBottom: 24 },
     center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 16 },
     error: { color: colors.error, textAlign: 'center', marginBottom: 12 },
-    tabBar: { flexDirection: 'row', backgroundColor: colors.white, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line, paddingTop: 8 },
-    tab: { flex: 1, alignItems: 'center', gap: 3 },
-    tabLabel: { fontSize: 10.5, color: colors.muted, fontWeight: '600' },
-    tabLabelActive: { color: colors.deep },
-});
+    dock: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingTop: 8 },
+    tabBar: { flex: 1, flexDirection: 'row', padding: 6, borderRadius: 999, backgroundColor: colors.bar, borderWidth: 1, borderColor: colors.barBorder,
+        shadowColor: colors.shadow, shadowOpacity: 0.3, shadowRadius: 18, shadowOffset: { width: 0, height: 10 }, elevation: 8 },
+    tab: { flex: 1, height: 54, borderRadius: 999, alignItems: 'center', justifyContent: 'center', gap: 3 },
+    tabActive: { backgroundColor: colors.lime },
+    tabLabel: { fontSize: 10, color: colors.barInactive, fontWeight: '600' },
+    tabLabelActive: { color: colors.onLime, fontWeight: '700' },
+    assistantButton: { width: 66, height: 66, borderRadius: 33, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.lime,
+        borderWidth: 1, borderColor: 'rgba(255,255,255,0.6)', shadowColor: colors.lime, shadowOpacity: 0.45, shadowRadius: 16, shadowOffset: { width: 0, height: 8 }, elevation: 8 },
+    assistantActive: { borderWidth: 3, borderColor: colors.ink },
+}));
+
+function glassPill(colors) {
+    return { borderRadius: 999, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.surfaceBorder };
+}
