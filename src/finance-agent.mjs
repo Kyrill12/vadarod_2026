@@ -5,6 +5,10 @@ const committed = (order) => ['scheduled', 'submitted'].includes(order.status);
 const byDate = (left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id);
 const dayLabel = (date) => date.split('-').reverse().join('.');
 const total = (entries) => entries.reduce((sum, entry) => sum + entry.amount_minor, 0);
+const dates = new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+export const dateText = (date) => dates.format(new Date(`${date.slice(0, 10)}T00:00:00Z`));
+export const signedMoney = (minor) => `${minor > 0 ? '+' : '−'}${formatMoney(Math.abs(minor))}`;
+const categories = { sales: 'Продажи', rent: 'Аренда', payroll: 'Зарплата', supplies: 'Поставщики', logistics: 'Логистика', equipment: 'Оборудование', tax: 'Налоги', fee: 'Комиссия', interest: 'Проценты' };
 
 function monthEnd(date) {
     const end = new Date(`${date.slice(0, 7)}-01T00:00:00Z`);
@@ -127,5 +131,85 @@ export const financeAgent = {
         return data.transactions.length ? ['Последние операции:', ...data.transactions.slice(0, 4).map((transaction) =>
             `• ${transaction.description} · ${formatMoney(transaction.amount_minor)}${transaction.status === 'booked' ? '' : ' · ' + (transaction.status === 'pending' ? 'в обработке' : 'отменена')}`,
         )].join('\n') : 'По этому счёту пока нет операций.';
+    },
+};
+
+// Chat cards: the same answers as structured blocks the web and mobile chats draw. Money comes preformatted.
+export const financeCards = {
+    balance(data) {
+        const account = data.accounts.find(({ id }) => id === data.accountId);
+        return {
+            lead: `Баланс счёта «${account.name}».`,
+            hero: { label: 'Доступно', value: formatMoney(account.available_balance_minor) },
+            rows: account.held_minor ? [
+                { label: 'Учтённый остаток', value: formatMoney(account.booked_balance_minor) },
+                { label: 'Удержано банком', value: `−${formatMoney(account.held_minor)}`, tone: 'warning' },
+            ] : [],
+        };
+    },
+    free(data) {
+        const position = financeAgent.position(data);
+        const funds = financeAgent.freeFunds(position);
+        const notes = [];
+        if (funds.expected_minor) notes.push({ tone: 'info', text: `Ожидается поступление ${formatMoney(funds.expected_minor)}. Тратить его можно после зачисления.` });
+        if (position.overdue_inflows.length) {
+            notes.push({ tone: 'warning', text: `Клиенты просрочили оплату на ${formatMoney(total(position.overdue_inflows))}. На эти деньги не рассчитываю.` });
+        }
+        return {
+            lead: 'Посчитал, сколько денег свободно с учётом обязательных платежей.',
+            title: `До ${dateText(funds.period_end)}`,
+            hero: funds.free_minor >= 0
+                ? { label: 'Свободно', value: formatMoney(funds.free_minor), tone: 'positive' }
+                : { label: 'Не хватает на обязательные платежи', value: formatMoney(-funds.free_minor), tone: 'negative' },
+            rows: [
+                { label: 'На счёте', value: formatMoney(funds.available_minor) },
+                { label: funds.due_count ? `Обязательные платежи (${funds.due_count})` : 'Обязательных платежей нет',
+                    value: funds.due_count ? `−${formatMoney(funds.due_minor)}` : '—', tone: funds.due_count ? 'negative' : null },
+            ],
+            notes,
+        };
+    },
+    receivables(data) {
+        const position = financeAgent.position(data);
+        const inflows = position.inflows.filter(({ source }) => source === 'receivable');
+        const item = (entry) => ({
+            title: entry.counterparty_name, subtitle: entry.document_ref, amount: signedMoney(entry.amount_minor), tone: 'positive',
+            badge: entry.status === 'overdue' ? { text: `просрочено с ${dateText(entry.expected_date)}`, tone: 'warning' }
+                : entry.pending_transaction_id ? { text: 'в обработке банком', tone: 'info' }
+                    : { text: `ожидается ${dateText(entry.expected_date)}`, tone: 'info' },
+        });
+        if (!inflows.length && !position.overdue_inflows.length) return null;
+        return { lead: 'Вот кто должен перевести деньги на этот счёт.', title: 'Ожидаемые поступления',
+            items: [...inflows, ...position.overdue_inflows].map(item) };
+    },
+    bills(data) {
+        const bills = data.bills.filter(unpaid);
+        if (!bills.length) return null;
+        const asOf = data.company.business_date;
+        return {
+            lead: `Открытых счетов: ${bills.length}.`,
+            title: 'Счета к оплате',
+            items: bills.map((bill) => ({
+                title: bill.counterparty_name, subtitle: `${bill.document_ref} · до ${dateText(bill.due_date)}`,
+                amount: formatMoney(bill.amount_minor - bill.settled_minor),
+                badge: bill.due_date < asOf ? { text: 'просрочен', tone: 'warning' }
+                    : bill.settled_minor ? { text: 'оплачен частично', tone: 'info' } : null,
+                prompt: `Оплати ${bill.document_ref}`, action: 'Оплатить',
+            })),
+            rows: [{ label: 'Итого к оплате', value: formatMoney(bills.reduce((sum, bill) => sum + bill.amount_minor - bill.settled_minor, 0)) }],
+        };
+    },
+    history(data) {
+        if (!data.transactions.length) return null;
+        return {
+            lead: 'Последние операции по счёту.',
+            title: 'Выписка',
+            items: data.transactions.slice(0, 5).map((entry) => ({
+                title: entry.description,
+                subtitle: `${categories[entry.category] ?? entry.category} · ${dateText(entry.booking_date ?? entry.occurred_at)}`,
+                amount: signedMoney(entry.amount_minor), tone: entry.amount_minor > 0 && entry.status === 'booked' ? 'positive' : null,
+                badge: { pending: { text: 'в обработке', tone: 'info' }, cancelled: { text: 'отменена', tone: 'warning' } }[entry.status] ?? null,
+            })),
+        };
     },
 };

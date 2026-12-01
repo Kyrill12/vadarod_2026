@@ -89,6 +89,23 @@ function orderCard(order) {
       <p>${orderStatuses[order.status]}${order.document_ref ? ` · ${escape(order.document_ref)}` : ''}</p>${warnings}${actions}</article>`;
 }
 
+// Structured answer from the assistant; the server sends money already formatted.
+function chatCard(card) {
+    const tone = (value) => value ? ` tone-${escape(value)}` : '';
+    const hero = card.hero ? `<div class="chat-hero${tone(card.hero.tone)}"><span>${escape(card.hero.label)}</span><strong>${escape(card.hero.value)}</strong></div>` : '';
+    const rows = card.rows?.length ? `<dl class="chat-rows">${card.rows.map((row) =>
+        `<div><dt>${escape(row.label)}</dt><dd class="${tone(row.tone)}">${escape(row.value)}</dd></div>`).join('')}</dl>` : '';
+    const items = card.items?.length ? `<ul class="chat-items">${card.items.map((item) => `<li>
+      <span class="chat-item-copy"><strong>${escape(item.title)}</strong>${item.subtitle ? `<small>${escape(item.subtitle)}</small>` : ''}
+        ${item.badge ? `<span class="chat-badge${tone(item.badge.tone)}">${escape(item.badge.text)}</span>` : ''}</span>
+      <span class="chat-item-side">${item.amount ? `<span class="chat-amount${tone(item.tone)}">${escape(item.amount)}</span>` : ''}
+        ${item.prompt ? `<button type="button" class="text-button" data-prompt="${escape(item.prompt)}">${escape(item.action ?? 'Выбрать')}</button>` : ''}</span></li>`).join('')}</ul>` : '';
+    const notes = (card.notes ?? []).map((note) => `<p class="chat-note${tone(note.tone)}">${escape(note.text)}</p>`).join('');
+    const choices = card.choices?.length ? `<div class="chat-choices">${card.choices.map((choice) =>
+        `<button type="button" class="text-button" data-prompt="${escape(choice.prompt)}">${escape(choice.label)}</button>`).join('')}</div>` : '';
+    return `<article class="chat-card">${card.title ? `<h3>${escape(card.title)}</h3>` : ''}${hero}${items}${rows}${notes}${choices}</article>`;
+}
+
 function calendarMarkup(data) {
     calendarDay ??= data.company.business_date;
     const events = calendarEvents(data);
@@ -253,11 +270,16 @@ async function sendMessage(message) {
     appendMessage(message, 'user');
     const waiting = appendMessage('Готовлю ответ…', 'assistant');
     try {
-        const { reply, order } = await api('/api/chat', {
+        const { reply, order, card } = await api('/api/chat', {
             method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, accountId: senderAccount }),
         });
-        waiting.textContent = reply;
-        if (order) waiting.insertAdjacentHTML('afterend', orderCard(order));
+        waiting.textContent = card?.lead ?? reply;
+        let last = waiting;
+        if (card) {
+            last.insertAdjacentHTML('afterend', chatCard(card));
+            last = last.nextElementSibling;
+        }
+        if (order) last.insertAdjacentHTML('afterend', orderCard(order));
     } catch (error) {
         waiting.textContent = error.message;
     } finally {

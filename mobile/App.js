@@ -70,8 +70,8 @@ function Main() {
         say('user', message);
         const waiting = say('assistant', 'Готовлю ответ…');
         try {
-            const { reply, order } = await post('/api/chat', { message, accountId: data.accountId });
-            patchMessage(waiting, { text: reply, order });
+            const { reply, order, card } = await post('/api/chat', { message, accountId: data.accountId });
+            patchMessage(waiting, { text: card?.lead ?? reply, order, card });
         } catch (problem) {
             patchMessage(waiting, { text: problem.message });
         } finally {

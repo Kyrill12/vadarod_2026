@@ -1,6 +1,6 @@
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
-import { financeAgent } from './finance-agent.mjs';
+import { dateText, financeAgent } from './finance-agent.mjs';
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').replaceAll('«', '').replaceAll('»', '').trim();
 const unpaid = (bill) => ['open', 'partially_paid'].includes(bill.status);
@@ -34,8 +34,15 @@ function payBill(data, bill, amountMinor) {
         document_ref: bill.document_ref, amount_minor: amountMinor ?? due };
 }
 
+// A question the chats draw as a card the user can answer by tapping instead of typing.
+const ask = (text, card) => Object.assign(new BankError(text), { card });
+
 function choose(bills, question) {
-    throw new BankError([question, ...bills.map(billLine), 'Напишите, например, «Оплати ' + bills[0].document_ref + '».'].join('\n'));
+    throw ask([question, ...bills.map(billLine), 'Напишите, например, «Оплати ' + bills[0].document_ref + '».'].join('\n'), {
+        lead: question,
+        items: bills.map((bill) => ({ title: bill.counterparty_name, subtitle: `${bill.document_ref} · до ${dateText(bill.due_date)}`,
+            amount: formatMoney(outstanding(bill)), prompt: `Оплати ${bill.document_ref}`, action: 'Оплатить' })),
+    });
 }
 
 export const paymentAgent = {
@@ -66,8 +73,11 @@ export const paymentAgent = {
         }
         const [payee] = payees;
         if (!payee) {
-            throw new BankError(['Не нашёл такого получателя в справочнике. Новых получателей через чат не добавляю. Доступны:',
-                ...data.payees.map(({ name }) => `• ${name}`)].join('\n'));
+            const lead = 'Не нашёл такого получателя в справочнике. Новых получателей через чат не добавляю.';
+            throw ask([`${lead} Доступны:`, ...data.payees.map(({ name }) => `• ${name}`)].join('\n'), {
+                lead, title: 'Получатели из справочника',
+                items: data.payees.map(({ name }) => ({ title: name })),
+            });
         }
         const payeeBills = open.filter(({ counterparty_id }) => counterparty_id === payee.id);
         if (!amountMinor) {
@@ -86,23 +96,42 @@ export const paymentAgent = {
         // Paying a bill already counted as due this period does not change free money.
         const counted = position.outflows.some(({ obligation_id, date }) => obligation_id === draft.obligation_id && date <= funds.period_end);
         const freeAfter = funds.free_minor - (draft.obligation_id && counted ? 0 : draft.amount_minor);
-        const lines = ['Подготовил поручение:', `• Получатель: ${payee?.name ?? bill?.counterparty_name}`];
+        const payeeName = payee?.name ?? bill?.counterparty_name;
+        const balanceAfter = position.balance.available_minor - draft.amount_minor;
+        const lines = ['Подготовил поручение:', `• Получатель: ${payeeName}`];
+        // Amount and payee are on the order card with the confirm button; this card adds the context.
+        const rows = [];
+        const notes = [];
         if (bill) {
             const overdue = bill.due_date < position.as_of ? ', просрочен' : '';
             lines.push(`• Счёт: ${bill.document_ref} (${categoryNames[bill.category] ?? bill.category}, срок ${dayLabel(bill.due_date)}${overdue})`);
+            rows.push({ label: 'Счёт', value: `${bill.document_ref} · ${categoryNames[bill.category] ?? bill.category}` },
+                { label: 'Срок', value: `${dateText(bill.due_date)}${overdue}`, tone: overdue ? 'warning' : null });
             const left = outstanding(bill) - draft.amount_minor;
             lines.push(`• Сумма: ${formatMoney(draft.amount_minor)}${left ? ` — частичная оплата, останется ${formatMoney(left)}` : ''}`);
+            if (left) rows.push({ label: 'Останется оплатить по счёту', value: formatMoney(left) });
         } else {
             lines.push(`• Сумма: ${formatMoney(draft.amount_minor)} (без счёта к оплате)`);
+            notes.push({ tone: 'info', text: 'Платёж без счёта к оплате.' });
         }
-        lines.push(`• На счёте «${position.account_name}» после платежа: ${formatMoney(position.balance.available_minor - draft.amount_minor)}`);
+        lines.push(`• На счёте «${position.account_name}» после платежа: ${formatMoney(balanceAfter)}`);
+        rows.push({ label: 'На счёте после платежа', value: formatMoney(balanceAfter) });
         // Only a payment that eats into money set aside for other bills earns a warning on the card.
         const shortfall = freeAfter < 0 && freeAfter < funds.free_minor
-            ? `После платежа на обязательные платежи до ${dayLabel(funds.period_end)} не хватит ${formatMoney(-freeAfter)}.` : null;
-        if (shortfall) lines.push(`• ⚠ ${shortfall}`);
-        else if (freeAfter < 0) lines.push(`• Этот счёт уже в плане, но на все обязательные платежи до ${dayLabel(funds.period_end)} не хватает ${formatMoney(-freeAfter)}`);
-        else lines.push(`• Свободно до ${dayLabel(funds.period_end)}: ${formatMoney(freeAfter)}`);
+            ? `После платежа на обязательные платежи до ${dateText(funds.period_end)} не хватит ${formatMoney(-freeAfter)}.` : null;
+        if (shortfall) {
+            lines.push(`• ⚠ ${shortfall}`);
+            rows.push({ label: `Не хватит на обязательные платежи до ${dateText(funds.period_end)}`, value: formatMoney(-freeAfter), tone: 'negative' });
+        } else if (freeAfter < 0) {
+            const text = `Этот счёт уже в плане, но на все обязательные платежи до ${dayLabel(funds.period_end)} не хватает ${formatMoney(-freeAfter)}`;
+            lines.push(`• ${text}`);
+            notes.push({ tone: 'info', text: `${text}.` });
+        } else {
+            lines.push(`• Свободно до ${dayLabel(funds.period_end)}: ${formatMoney(freeAfter)}`);
+            rows.push({ label: `Свободно до ${dateText(funds.period_end)}`, value: formatMoney(freeAfter), tone: 'positive' });
+        }
         lines.push('Проверьте данные и подтвердите тестовый платёж.');
-        return { reply: lines.join('\n'), warnings: shortfall ? [shortfall] : [] };
+        const card = { lead: 'Подготовил поручение. Проверьте данные и подтвердите тестовый платёж.', title: 'Что изменится', rows, notes };
+        return { reply: lines.join('\n'), card, warnings: shortfall ? [shortfall] : [] };
     },
 };

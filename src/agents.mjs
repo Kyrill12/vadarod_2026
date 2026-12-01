@@ -1,5 +1,6 @@
 import { BankError } from './bank.mjs';
-import { financeAgent } from './finance-agent.mjs';
+import { formatMoney } from '../public/money.js';
+import { financeAgent, financeCards, signedMoney } from './finance-agent.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { riskAgent } from './risk-agent.mjs';
 import { paymentAgent } from './payment-agent.mjs';
@@ -83,17 +84,32 @@ async function modelIntent(message) {
     }
 }
 
+const monthName = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' });
+
+function summaryCard(data) {
+    const summary = analyticsAgent.summary(data);
+    return {
+        lead: 'Итоги месяца по выбранному счёту.',
+        title: `Итоги за ${monthName.format(new Date(`${data.company.business_date}T00:00:00Z`))}`,
+        rows: [
+            { label: 'Поступило', value: signedMoney(summary.incoming || 0), tone: 'positive' },
+            { label: 'Списано', value: summary.outgoing ? signedMoney(-summary.outgoing) : '0 BYN' },
+            { label: 'Осталось оплатить по счетам', value: formatMoney(summary.outstanding), tone: summary.outstanding ? 'warning' : null },
+        ],
+    };
+}
+
 export const orchestratorAgent = {
     async answer(bank, accountId, message) {
         const data = financeAgent.snapshot(bank, accountId);
         const intent = localIntent(message) ?? await modelIntent(message);
         switch (intent?.action) {
-            case 'balance': return { reply: financeAgent.balance(data) };
-            case 'free': return { reply: financeAgent.free(data) };
-            case 'receivables': return { reply: financeAgent.receivables(data) };
-            case 'history': return { reply: financeAgent.history(data) };
-            case 'bills': return { reply: financeAgent.bills(data) };
-            case 'summary': return { reply: analyticsAgent.describe(data) };
+            case 'balance': return { reply: financeAgent.balance(data), card: financeCards.balance(data) };
+            case 'free': return { reply: financeAgent.free(data), card: financeCards.free(data) };
+            case 'receivables': return { reply: financeAgent.receivables(data), card: financeCards.receivables(data) };
+            case 'history': return { reply: financeAgent.history(data), card: financeCards.history(data) };
+            case 'bills': return { reply: financeAgent.bills(data), card: financeCards.bills(data) };
+            case 'summary': return { reply: analyticsAgent.describe(data), card: summaryCard(data) };
             case 'unsupported': return { reply: 'В этой версии я могу показать фактические операции и помочь с оплатой счетов.' };
             case 'unsupported_currency': return { reply: 'Платежи доступны только в белорусских рублях (BYN).' };
             case 'invalid_amount': return { reply: 'Укажите сумму в белорусских рублях, например «5000 BYN».' };
@@ -103,15 +119,20 @@ export const orchestratorAgent = {
                     const draft = paymentAgent.prepare(data, intent);
                     const risk = riskAgent.check(bank, draft);
                     if (risk.blocked) return { reply: risk.warnings[0] };
-                    const { reply, warnings } = paymentAgent.review(data, draft);
+                    const { reply, card, warnings } = paymentAgent.review(data, draft);
                     const order = bank.draftPayment(draft);
-                    return { reply, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
+                    return { reply, card, order: { ...order, warnings: [...warnings, ...(order.warnings ?? [])] } };
                 } catch (error) {
                     if (!(error instanceof BankError)) throw error;
-                    return { reply: error.message };
+                    return { reply: error.message, card: error.card ?? null };
                 }
             }
-            default: return { reply: 'Могу показать баланс, свободные деньги, ожидаемые поступления, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».' };
+            default: return { reply: 'Могу показать баланс, свободные деньги, ожидаемые поступления, выписку и счета к оплате. Чтобы подготовить тестовый платёж, напишите «Оплати RENT-11».',
+                card: { lead: 'Вот что я умею. Нажмите, чтобы спросить:', choices: [
+                    { label: 'Баланс', prompt: 'Покажи баланс' }, { label: 'Свободные деньги', prompt: 'Сколько я могу потратить?' },
+                    { label: 'Счета к оплате', prompt: 'Какие счета к оплате?' }, { label: 'Кто нам должен', prompt: 'Кто нам должен?' },
+                    { label: 'Итоги месяца', prompt: 'Какие расходы за месяц?' }, { label: 'Оплатить аренду', prompt: 'Оплати RENT-11' },
+                ] } };
         }
     },
 };
