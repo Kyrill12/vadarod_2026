@@ -91,7 +91,7 @@ function executeOrder(order, method) {
         throw error;
     }
 }
-// The bank API in the organisers' format (/api/v1/...), over the same sandbox bank. Signing pays only with a one-time code.
+// The bank API in the organisers' format (/api/v1/...), over the same demo bank. Signing pays only with a one-time code.
 const bankV1 = createBankV1({ bank, file: localFile('bank-v1.json'), confirmations, executeOrder, audit, orderFacts,
     checkActive: () => tariffs.checkActive() });
 
@@ -358,7 +358,7 @@ const server = createServer(async (request, response) => {
                 return;
             }
             if (action === 'sms') {
-                // The client picks SMS or a linked Telegram chat; if the bot cannot deliver the code, it goes by the sandbox SMS.
+                // The client picks SMS or a linked Telegram chat; if the bot cannot deliver the code, it goes by the demo SMS.
                 let channel = body.via === 'telegram' && telegram?.status().linked ? 'telegram' : 'sms';
                 let result = confirmations.sms(order, executeOn, channel);
                 if (channel === 'telegram') {
@@ -414,8 +414,15 @@ const server = createServer(async (request, response) => {
             send(response, 404, { error: 'Страница не найдена.' });
         }
     } catch (error) {
-        if (!(error instanceof BankError)) console.error(error);
-        send(response, error.status ?? 500, { error: error.status ? error.message : 'Не удалось выполнить запрос.', ...(error instanceof BankError && error.code && { code: error.code }) });
+        if (!error.status) {
+            // An unexpected failure: the user gets a short number to quote, the details stay in the log and the audit trail.
+            const errorId = randomUUID().slice(0, 8).toUpperCase();
+            console.error(`[Ошибка ${errorId}]`, error);
+            audit.log({ type: 'server_error', error_id: errorId, path: request.url?.split('?')[0], reason: error.message });
+            send(response, 500, { error: `Не удалось выполнить запрос. Номер ошибки: ${errorId}.`, code: 'INTERNAL', error_id: errorId });
+            return;
+        }
+        send(response, error.status, { error: error.message, ...(error instanceof BankError && error.code && { code: error.code }) });
     }
 });
 

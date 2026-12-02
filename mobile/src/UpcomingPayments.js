@@ -12,7 +12,7 @@ const verdicts = (colors) => ({
 });
 const toneColors = (colors) => ({ positive: colors.success, negative: colors.error, warning: colors.warning });
 
-// Demo clock: the sandbox has its own date, so the team can show reminders and autopayments in a few taps.
+// Demo clock: the demo bank has its own date, so the team can show reminders and autopayments in a few taps.
 export function DemoClock({ today, onClock }) {
     const styles = useStyles();
     const colors = useColors();

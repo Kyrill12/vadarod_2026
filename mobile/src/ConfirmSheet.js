@@ -47,7 +47,7 @@ export default function ConfirmSheet({ order, accountId, executeOn = null, itemI
     const [pin, setPin] = useState('');
     const [pinRepeat, setPinRepeat] = useState('');
     const [sms, setSms] = useState(null);
-    // The bot the code goes to when a Telegram chat is linked; null means the sandbox SMS.
+    // The bot the code goes to when a Telegram chat is linked; null means the demo SMS.
     const [telegramBot, setTelegramBot] = useState(null);
     const [codeVia, setCodeVia] = useState('sms');
     const [code, setCode] = useState('');

@@ -19,7 +19,7 @@ export const plans = [
         autopay: null, what_if: 'full', search_days: null, multi_actions: 8, reports: true },
 ];
 export const whatIfLevels = { basic: 1, extended: 2, full: 3 };
-// The free plan for new clients is Start, but the sandbox starts on Max so a demo is never cut short by a limit.
+// The free plan for new clients is Start, but the demo bank starts on Max so a demo is never cut short by a limit.
 // FINPILOT_PLAN=start shows the free plan from the first launch; a plan chosen in the app is kept in plan.json.
 const defaultPlan = plans.some(({ id }) => id === process.env.FINPILOT_PLAN?.trim()) ? process.env.FINPILOT_PLAN.trim() : 'max';
 const dayMs = 86_400_000;
@@ -36,7 +36,7 @@ export function planLimit(message) {
     return Object.assign(new BankError(message, 403), { code: 'PLAN_LIMIT' });
 }
 
-// Weeks run Monday to Sunday on the sandbox's business date, so moving the demo clock a week ahead renews the limit.
+// Weeks run Monday to Sunday on the demo bank's business date, so moving the demo clock a week ahead renews the limit.
 function weekOf(date) {
     const day = new Date(`${date}T00:00:00Z`);
     const monday = new Date(day.getTime() - ((day.getUTCDay() + 6) % 7) * dayMs);
@@ -69,25 +69,26 @@ export function createPlans(file, bank) {
         writeFileSync(file, JSON.stringify(state, null, 2));
     }
     // The stored usage belongs to the week it was counted in; a new week starts from zero.
+    const realToday = () => new Date().toISOString().slice(0, 10);
     function current() {
         const state = load();
         const week = weekOf(bank.company.business_date);
         if (state.week !== week.start) Object.assign(state, { week: week.start, used: 0, voice_seconds: 0 });
         state.voice_seconds ??= 0;
         const plan = byId(state.plan) ?? byId(defaultPlan);
-        // The trial clock starts on the first banking day the client is on Start, and is never reset.
+        // The trial runs on the real calendar, not the demo clock: moving the demo date does not end it. It is never reset.
         if (plan.trial_days && !state.trial_started) {
-            state.trial_started = bank.company.business_date;
+            state.trial_started = realToday();
             save(state);
         }
         return { state, week, plan };
     }
-    // Where the trial stands: it ends trial_days after it began, on the sandbox's business date.
+    // Where the trial stands: it ends trial_days after it began, by the real date.
     function trialOf(state, plan) {
         if (!state.trial_started) return { used: false, active: false, expired: false };
         const days = byId('start').trial_days;
         const endsOn = addDays(state.trial_started, days);
-        const today = bank.company.business_date;
+        const today = realToday();
         const onTrial = Boolean(plan.trial_days);
         const left = Math.max(0, Math.round((Date.parse(`${endsOn}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / dayMs));
         return { used: true, started: state.trial_started, ends_on: endsOn, days_left: onTrial ? left : 0,

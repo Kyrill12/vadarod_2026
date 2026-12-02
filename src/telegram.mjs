@@ -206,7 +206,6 @@ export function createTelegram({ token, apiBase = 'https://api.telegram.org', fi
                 await taxAlert(account, pot, data);
             }
         }
-        for (const { data } of accounts) await unusualDebits(data);
     }
 
     async function gapAlert(account, gap, days, accounts, data) {
@@ -257,30 +256,6 @@ export function createTelegram({ token, apiBase = 'https://api.telegram.org', fi
         audit.log({ type: 'telegram_card_sent', kind: 'tax', account_id: account.id, bill_id: pot.bill.id, covered_minor: pot.covered });
     }
 
-    // Debits the client did not send through FinPilot (no payment order behind them) that are far above the usual amount.
-    async function unusualDebits(data) {
-        const ordered = new Set(data.orders.map((order) => order.booked_transaction_id).filter(Boolean));
-        const since = new Date(Date.parse(`${data.company.business_date}T00:00:00Z`) - 3 * dayMs).toISOString().slice(0, 10);
-        for (const entry of data.transactions) {
-            const key = `debit:${entry.id}`;
-            if (state.alerts[key] || entry.amount_minor >= 0 || entry.status === 'cancelled' || ordered.has(entry.id)
-                || (entry.booking_date ?? entry.occurred_at.slice(0, 10)) < since) continue;
-            const date = entry.booking_date ?? entry.occurred_at.slice(0, 10);
-            const unusual = unusualAmount(data.transactions, entry.counterparty_id, -entry.amount_minor, date);
-            if (!unusual) continue;
-            const text = [
-                '🚨 <b>Необычное списание</b>',
-                `${escape(entry.counterparty_name ? hideName(entry.counterparty_name) : 'Списание по корпоративной карте')}: <b>${formatMoney(-entry.amount_minor)}</b>, ${dateText(date)}${entry.status === 'pending' ? ' (в обработке)' : ''}`,
-                `Это в ${ratioText(unusual.ratio)} раза больше среднего за 3 месяца: ${formatMoney(unusual.average)} (${paymentsText(unusual.count)}).`,
-                `Назначение: ${escape(maskText(entry.description ?? '', [entry.counterparty_name, data.company.name]).text)}`,
-            ].join('\n');
-            state.alerts[key] = { kind: 'debit', account_id: data.accountId, transaction_id: entry.id, text };
-            state.alerts[key].messages = await broadcast(text, [[['Оспорить', `ds:${key}`], ['Это норма', `ok:${key}`], ['⏰ Напомнить завтра', `sz:${key}`]]]);
-            save();
-            audit.log({ type: 'telegram_card_sent', kind: 'unusual_debit', account_id: data.accountId, transaction_id: entry.id, amount_minor: -entry.amount_minor });
-        }
-    }
-
     // ---- Incoming updates ----
 
     async function reply(chatId, text, extra = {}) {
@@ -303,8 +278,8 @@ export function createTelegram({ token, apiBase = 'https://api.telegram.org', fi
             state.chats[chatId] = { user_id: message.from?.id ?? null, linked_at: new Date().toISOString() };
             save();
             audit.log({ type: 'telegram_linked', actor: 'user', chat: 'private' });
-            await reply(chatId, '✅ <b>Чат привязан к ФинПилоту.</b>\nСюда будут приходить платежи на одобрение, предупреждения о кассовом разрыве, '
-                + 'налогах и необычных списаниях. Деньги не двигаются без вашего решения.');
+            await reply(chatId, '✅ <b>Чат привязан к ФинПилоту.</b>\nСюда будут приходить платежи на одобрение, предупреждения о кассовом разрыве '
+                + 'и налогах. Деньги не двигаются без вашего решения.');
             return;
         }
         if (!state.chats[chatId]) {
@@ -420,12 +395,6 @@ export function createTelegram({ token, apiBase = 'https://api.telegram.org', fi
             audit.log({ type: 'draft_created', channel: 'telegram', reason: 'tax', ...orderFacts(order) });
             await finish(`📝 Черновик налогового платежа подготовлен в ${time} · подтвердите его в следующем сообщении`, 'Черновик платежа готов.');
             await syncDrafts();
-        } else if (action === 'ds' && alert.kind === 'debit') {
-            audit.log({ type: 'dispute_requested', channel: 'telegram', account_id: alert.account_id, transaction_id: alert.transaction_id });
-            await finish(`📨 Отправлено на проверку в ${time} · банк свяжется с вами`, 'Заявка на проверку записана.');
-        } else if (action === 'ok' && alert.kind === 'debit') {
-            audit.log({ type: 'debit_marked_normal', channel: 'telegram', account_id: alert.account_id, transaction_id: alert.transaction_id });
-            await finish(`👌 Отмечено как норма в ${time}`, 'Отмечено.');
         } else {
             await answer('Это действие больше недоступно.');
         }

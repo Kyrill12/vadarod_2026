@@ -6,7 +6,7 @@ import { normalizeNumber } from './account-numbers.mjs';
 import { faults } from './faults.mjs';
 
 // The bank API in the organisers' format (/api/v1: clients, balances, counterparties, PAYDOCBY documents),
-// served from the same sandbox bank as /bank/v1. All data stays synthetic: the bank codes FINP and DEMO,
+// served from the same demo bank as /bank/v1. All data stays synthetic: the bank codes FINP and DEMO,
 // the BICs, UNPs, names and addresses are made up, and an IBAN or UNP always passes its check digits.
 
 export const clientId = 2000000101;
@@ -199,7 +199,7 @@ export function createBankV1({ bank, file, confirmations, executeOrder, audit, o
     }
     const attribute = (document, name) => document.attributes.find((entry) => entry.enumName === name)?.value ?? null;
 
-    // A draft started here becomes a payment order of the sandbox bank once it has an account, payee, amount and purpose:
+    // A draft started here becomes a payment order of the demo bank once it has an account, payee, amount and purpose:
     // from then on the app and the Telegram bot show it for confirmation like any other draft.
     function materialize(id) {
         const draft = state.drafts[id];
@@ -240,7 +240,7 @@ export function createBankV1({ bank, file, confirmations, executeOrder, audit, o
     }
 
     async function route(method, pathname, query, headers, body) {
-        // The sandbox accepts any bearer token, but the headers the specification requires must be there.
+        // The demo bank accepts any bearer token, but the headers the specification requires must be there.
         if (!/^Bearer \S+/.test(headers.authorization ?? '')) return fail(401, 'Отсутствует или невалиден токен авторизации.', pathname);
         if (!headers['x-request-id']) return fail(400, 'Отсутствует обязательный заголовок X-Request-ID.', pathname);
         const requestId = headers['x-request-id'];
@@ -349,7 +349,7 @@ export function createBankV1({ bank, file, confirmations, executeOrder, audit, o
             }
             checkActive();
             if (body.signType !== 'OTP_SMS') {
-                return fail(422, 'Проверка сертификатов ГосСУОК в песочнице недоступна. Подпишите документ одноразовым кодом: signType OTP_SMS.', pathname);
+                return fail(422, 'Проверка сертификатов ГосСУОК в демо-версии недоступна. Подпишите документ одноразовым кодом: signType OTP_SMS.', pathname);
             }
             // The one-time code comes from the app or the Telegram bot ("Получить код"), the same code that confirms the payment there.
             const code = /^\d{6}$/.test(body.signature) ? body.signature : Buffer.from(body.signature, 'base64').toString('utf8').trim();

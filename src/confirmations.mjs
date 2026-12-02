@@ -8,7 +8,7 @@ import { hideName } from './mask.mjs';
 const codeLifetime = 5 * 60_000;
 const challengeLifetime = 5 * 60_000;
 const attempts = 3;
-// The sandbox has no SMS gateway: messages go to the terminal and back to the app, which shows them as an incoming SMS.
+// The demo bank has no SMS gateway: messages go to the terminal and back to the app, which shows them as an incoming SMS.
 const demoPhone = '+375 (29) •••-••-17';
 const digest = (code) => createHash('sha256').update(code).digest();
 

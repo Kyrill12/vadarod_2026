@@ -196,7 +196,7 @@ function Main() {
         await refresh(data.accountId);
     }
 
-    // Demo clock: move the sandbox date and report the autopayments that ran.
+    // Demo clock: move the demo bank date and report the autopayments that ran.
     async function moveClock(days) {
         try {
             const { date, done, arrived = [] } = await post('/api/clock', { days });
@@ -308,10 +308,10 @@ function Main() {
                 </View>
                 <View style={styles.headerActions}>
                     {data?.tariff ? (
-                        <Pressable style={({ pressed }) => [styles.sandbox, pressed && { opacity: 0.6 }]} onPress={() => openPlans()}
+                        <Pressable style={({ pressed }) => [styles.planChip, pressed && { opacity: 0.6 }]} onPress={() => openPlans()}
                             accessibilityRole="button" accessibilityLabel="Тариф">
-                            <View style={styles.sandboxDot} />
-                            <Text style={styles.sandboxText}>
+                            <View style={styles.planDot} />
+                            <Text style={styles.planText}>
                                 {data.tariff.plan.name}{data.tariff.trial?.active ? ` · ${data.tariff.trial.days_left} дн.` : ''}
                             </Text>
                         </Pressable>
@@ -405,9 +405,9 @@ const useStyles = themed((colors) => ({
     brand: { flexShrink: 1 },
     brandName: { fontSize: 28, fontWeight: '800', color: colors.ink, letterSpacing: -0.9 },
     brandSub: { fontSize: 13, fontWeight: '600', color: colors.muted },
-    sandbox: { ...glassPill(colors), flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 36 },
-    sandboxDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.lime },
-    sandboxText: { fontSize: 12, color: colors.ink, fontWeight: '600' },
+    planChip: { ...glassPill(colors), flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, height: 36 },
+    planDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.lime },
+    planText: { fontSize: 12, color: colors.ink, fontWeight: '600' },
     headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
     themeButton: { ...glassPill(colors), width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
     accountsBar: { flexGrow: 0, flexShrink: 0, marginBottom: 10 },
