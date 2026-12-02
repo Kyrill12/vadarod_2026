@@ -16,6 +16,25 @@ const { orchestratorAgent: chat } = await import('../src/agents.mjs');
 const { client } = createBankApi(openBank());
 const ask = (message, conversationId = 'test', plan) => chat.answer(client, 'acc_main', message, null, plan, { conversationId });
 
+test('natural questions distinguish due bills and future spending from booked expenses', async () => {
+    const id = 'natural-bill-questions';
+    const today = await ask('Какие счета мне нужно оплатить сегодня?', id);
+    assert.match(today.reply, /до 20 ноября/u);
+    assert.equal(today.card.items.length, 0);
+    const month = await ask('А до конца месяца?', id);
+    assert.ok(month.card.items.length > 2);
+    const suppliers = await ask('А только поставщикам?', id);
+    const direct = await ask('Сколько всего нужно заплатить поставщикам до конца месяца?', 'supplier-bills');
+    assert.deepEqual(suppliers.card.items, direct.card.items);
+    assert.deepEqual(direct.card.items.map(({ prompt }) => prompt), ['Оплати WOOD-1124', 'Оплати FAB-230']);
+    const narrowed = await ask('А поставщикам до 24 ноября?', id);
+    assert.deepEqual(narrowed.card.items.map(({ prompt }) => prompt), ['Оплати WOOD-1124']);
+    const risk = await ask('Могу ли я сегодня потратить 150 тысяч без риска для бизнеса?', id);
+    assert.match(risk.card.rows.find(({ label }) => label === 'Сумма покупки').value, /150\s000/u);
+    const history = await ask('Сколько я сегодня потратил?', 'booked-today');
+    assert.match(history.reply, /^Расходы с 20 ноября/u);
+});
+
 test('cash sufficiency honours the requested date and charts the same daily balances', async () => {
     const id = 'cash-sufficiency-deadline';
     const month = await ask('Хватит ли мне денег до конца месяца?', id);

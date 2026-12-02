@@ -52,7 +52,7 @@ function localIntent(message) {
         const budget = readPurchaseBudget(text);
         if (budget) return budget;
     }
-    const whatIf = /что\s*,?\s*если|(?:можно|могу|стоит)\s+ли\s+(?:купить|потратить|оплатить)|если\s+(?:куп|потрат|оплат)/u.test(text) ||
+    const whatIf = /что\s*,?\s*если|(?:можно|могу|стоит)\s+ли\s+(?:(?:я|мы|нам|мне|сегодня|завтра|послезавтра)\s+)*(?:купить|потратить|оплатить)|если\s+(?:куп|потрат|оплат)/u.test(text) ||
         (forecastCommand.test(text) && /куп|покупк|потрат|резерв/u.test(text));
     if (whatIf) {
         const purchase = normalizePurchaseAmounts(text);

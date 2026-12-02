@@ -224,8 +224,11 @@ export function readFinanceIntent(original) {
         return { action: 'due_list', incoming: true, ...dueFilters };
     }
     const upcomingPayments = dueWhen && upcomingDays.test(dueWhen) && /платеж|обязательств/u.test(text);
-    if (upcomingPayments || /что\s+(?:(?:нужно|надо)\s+)?(?:оплатить|заплатить)|к оплате|срок оплаты|что.*просроч|ближайш[а-я]*\s+платеж/u.test(text) && (dueWhen || until || amountFilter || exclusion || dueFilters.overdue)) {
-        return { action: 'due_list', ...dueFilters, category: searchCategory(text) };
+    const asksAboutBills = /к оплате|срок оплаты|что.*просроч|ближайш[а-я]*\s+платеж/u.test(text)
+        || /что|какие|сколько/u.test(text) && /(?:нужно|надо|предстоит)\s+(?:оплатить|заплатить|перечислить)|что\s+(?:оплатить|заплатить)/u.test(text);
+    const billCategory = asksAboutBills ? searchCategory(text) : null;
+    if (upcomingPayments || asksAboutBills && (dueWhen || until || amountFilter || exclusion || dueFilters.overdue || billCategory)) {
+        return { action: 'due_list', ...dueFilters, category: upcomingPayments ? searchCategory(text) : billCategory };
     }
     if (/когда|ближайш|срок/u.test(text) && !/оплатил|платил|прошл|списал/u.test(text)) {
         const category = /зарплат/u.test(text) ? 'payroll' : /аренд/u.test(text) ? 'rent' : null;
@@ -309,6 +312,13 @@ export function continueFinance(previous, text) {
     }
     if (['receivables', 'bills', 'due_list'].includes(intent.action)) {
         const inherited = { ...intent, action: 'due_list', incoming: intent.action === 'receivables' || intent.incoming };
+        const categoryPhrase = until ? short.replace(until, ' ').trim() : when ? short.replace(when, ' ').trim() : short;
+        const categoryText = /^(?:а|только|по)\s/u.test(text) && categoryPhrase.match(/^(?:по\s+)?([а-я]+)$/u)?.[1];
+        const category = categoryText && searchCategory(categoryText);
+        if (category && !inherited.incoming) {
+            if (until || when) return { ...inherited, category, when: until ? null : when, until, tax: false, overdue: false };
+            return { ...inherited, category };
+        }
         if (/^(?:только |кто из них |что из этого )?(?:уже )?просроч/u.test(short)) return { ...inherited, overdue: true };
         if (periodOnly || deadlineOnly) return { ...inherited, when: periodOnly ? when : null, until: deadlineOnly ? until : null, tax: false, overdue: false };
     }
