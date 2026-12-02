@@ -6,6 +6,7 @@ import { accountNumber, dateLabel, formatMoney, unpaid } from '../format';
 import { glass, themed, useColors } from '../theme';
 import { Card, Empty, TransactionRow } from '../ui';
 import UpcomingPayments, { DemoClock } from '../UpcomingPayments';
+import CashForecast from '../CashForecast';
 
 // Mirrors financeAgent.freeFunds on the server: everything due this month, expected receipts kept apart.
 function freeFunds(data, account) {
@@ -76,6 +77,9 @@ export default function Overview({ data, account, onOpen, onOperation, onSheet, 
                 <ActionButton icon="plus-circle" title="Новый счёт" onPress={() => onSheet('account')} />
             </View>
 
+            <TaxPot bills={data.bills} balance={balance} onAdd={() => onSheet('bill')} />
+            <CashForecast forecast={data.forecast} />
+
             {autopay ? <UpcomingPayments autopay={autopay} onApprove={onApprove} onCancel={onCancelAutopay} /> : null}
 
             <Card title="За месяц">
@@ -90,6 +94,38 @@ export default function Overview({ data, account, onOpen, onOperation, onSheet, 
                     : <Empty>На этом счёте пока нет операций.</Empty>}
             </Card>
         </>
+    );
+}
+
+function TaxPot({ bills, balance, onAdd }) {
+    const styles = useStyles();
+    const openBills = bills.filter(unpaid);
+    const tax = openBills.filter((bill) => bill.category === 'tax' && bill.amount_minor > bill.settled_minor)
+        .sort((a, b) => a.due_date.localeCompare(b.due_date))[0];
+    if (!tax) {
+        return (
+            <Card title="Налоговая копилка" action="Добавить" onAction={onAdd}>
+                <Empty>Добавьте платёж категории «Налоги», чтобы отслеживать его покрытие.</Empty>
+            </Card>
+        );
+    }
+
+    const remaining = tax.amount_minor - tax.settled_minor;
+    const otherDue = openBills
+        .filter((bill) => bill.id !== tax.id && bill.due_date <= tax.due_date)
+        .reduce((sum, bill) => sum + bill.amount_minor - bill.settled_minor, 0);
+    const covered = Math.min(remaining, Math.max(0, balance - otherDue));
+    const progress = 100 * covered / remaining;
+    const coverage = `Покрыто остатком ${formatMoney(covered)} из ${formatMoney(remaining)}`;
+    return (
+        <Card title="Налоговая копилка">
+            <Text style={styles.metricValue}>{coverage}</Text>
+            <View accessible accessibilityRole="progressbar" accessibilityLabel="Покрытие налогового платежа"
+                accessibilityValue={{ min: 0, max: 100, now: Math.floor(progress) }} style={styles.taxTrack}>
+                <View style={[styles.taxFill, { width: `${progress}%` }]} />
+            </View>
+            <Text style={styles.metricLabel}>Срок оплаты · {dateLabel(tax.due_date)}</Text>
+        </Card>
     );
 }
 
@@ -132,6 +168,8 @@ const useStyles = themed((colors) => ({
     ringText: { color: colors.lime, fontSize: 12, fontWeight: '700' },
     heroFooter: { gap: 2 },
     heroNote: { color: colors.heroMuted, fontSize: 12 },
+    taxTrack: { height: 8, marginVertical: 8, borderRadius: 4, backgroundColor: colors.line, overflow: 'hidden' },
+    taxFill: { height: '100%', backgroundColor: colors.success },
     metric: { flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 8, borderTopWidth: 1, borderTopColor: colors.line },
     metricLabel: { color: colors.muted, fontSize: 15 },
     metricValue: { color: colors.ink, fontWeight: '700', fontSize: 15 },

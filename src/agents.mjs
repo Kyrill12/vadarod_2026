@@ -4,6 +4,7 @@ import { dateText, financeAgent, financeCards, signedMoney } from './finance-age
 import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agent.mjs';
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
+import { cloudAiAllowed } from './ai-privacy.mjs';
 import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
 import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
@@ -95,7 +96,7 @@ function privateNames(api, accountId) {
 }
 
 // Intent models in the order they are tried. FINPILOT_LLM_URL points to a local OpenAI-compatible server
-// (Ollama with Qwen), and then the question never leaves the computer. A cloud model with a key is the reserve:
+// (Ollama with Qwen), and then the question never leaves the computer. An allowed cloud model with a key is the reserve:
 // it gets the question only when the local one is not set or does not answer, and always masked.
 function intentModels() {
     const models = [];
@@ -104,6 +105,8 @@ function intentModels() {
         models.push({ provider: 'Ollama', chat: true, local: true, endpoint: `${local}/v1/chat/completions`,
             model: process.env.FINPILOT_LLM_MODEL?.trim() || 'qwen2.5:3b' });
     }
+    // A cloud model is used only where the team allows it (FINPILOT_ALLOW_CLOUD_AI=1, never in the private demo).
+    if (!cloudAiAllowed()) return models;
     const aiaiKey = process.env.AIAI_API_KEY?.trim();
     const openaiKey = process.env.OPENAI_API_KEY?.trim();
     if (aiaiKey) {
@@ -162,7 +165,7 @@ async function askModel(service, message) {
     try {
         // A local model may first need to load into memory, so it gets more time.
         const response = await fetch(service.endpoint, {
-            method: 'POST', signal: AbortSignal.timeout(service.local ? 30000 : 8000),
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(service.local ? 30000 : 8000),
             headers: { ...(service.apiKey ? { Authorization: `Bearer ${service.apiKey}` } : {}), 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
@@ -255,13 +258,13 @@ function createTrace(question, intent, accountId, audit, api) {
         } catch (error) {
             if (!(error instanceof BankError)) throw error;
             trace.steps.push(`[API] ${endpoint} — ${label}: HTTP ${error.status} ${error.code ?? ''}`.trim());
-            audit?.log({ type: 'api_call', api: endpoint, account_id: accountId, status: error.status, code: error.code ?? null, message: error.message });
+            audit?.log({ type: 'api_call', api: endpoint.split('?')[0], account_id: accountId, status: error.status, code: error.code ?? null });
             if (error.status >= 500) throw new ApiFailure(endpoint, label);
             throw error;
         }
         const said = summary(result);
         trace.steps.push(`[API] ${endpoint} — ${label}: ${said}`);
-        audit?.log({ type: 'api_call', api: endpoint, account_id: accountId, status: body ? 201 : 200, result: said });
+        audit?.log({ type: 'api_call', api: endpoint.split('?')[0], account_id: accountId, status: body ? 201 : 200, result: said });
         return result;
     };
     trace.step = (text) => trace.steps.push(text);
@@ -762,7 +765,7 @@ async function answerCommand(api, accountId, message, audit, batch) {
             pendings.set(accountId, { ...trace.pending, question: joined ? pending.question : message, ask: answer.reply, at: Date.now() });
         } else if (intent?.action !== 'yes') pendings.delete(accountId);
         if (!batch && answer.order?.status === 'draft') lastDrafts.set(accountId, answer.order.id);
-        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent, question,
+        audit?.log({ type: 'agent_request', account_id: accountId, intent: trace.intent,
             outcome: answer.order ? 'draft_awaiting_confirmation' : trace.reason ? 'clarification_or_refusal' : 'answered',
             order_id: answer.order?.id ?? null, steps: trace.steps.length });
     };

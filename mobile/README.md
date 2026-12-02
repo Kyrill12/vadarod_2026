@@ -88,3 +88,15 @@ EXPO_PUBLIC_API_URL=https://адрес-сервера npx expo start
 ## Запуск на Mac в эмуляторе Android
 
 Эмулятор не видит `localhost` Мака, поэтому сервер запускайте в режиме сети: `FINPILOT_LAN=1 npm start`. Затем `cd mobile`, `npx expo start` и клавиша `a`. Android SDK должен быть доступен в терминале (переменная `ANDROID_HOME=$HOME/Library/Android/sdk`).
+
+## Устанавливаемое Android-приложение с сервером по HTTPS
+
+В корне репозитория лежит Render Blueprint для тестового сервера с синтетическими данными. Render создаёт отдельный `FINPILOT_ACCESS_TOKEN` для входа и назначает HTTPS-адрес. Для облачной проверки голоса нужно отдельно включить `FINPILOT_ALLOW_CLOUD_AI=1` и задать секрет `AIAI_API_KEY` в настройках Render. На бесплатном тарифе состояние демобазы сбрасывается при перезапуске.
+
+В Expo для окружения `preview` задайте `EXPO_PUBLIC_API_URL` равным HTTPS-адресу Render и запустите в папке `mobile`:
+
+```bash
+npx eas-cli@latest build --platform android --profile preview
+```
+
+Установите APK по ссылке Expo и введите в приложении `FINPILOT_ACCESS_TOKEN`. Код доступа можно передать тестировщикам через приватный канал. Ключ AIAI.BY хранится на сервере.
