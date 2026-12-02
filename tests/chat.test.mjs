@@ -15,6 +15,67 @@ delete process.env.FINPILOT_LOCAL_CHAT_URL;
 const { client } = createBankApi(openBank());
 const ask = (message, conversationId = 'test', plan) => chat.answer(client, 'acc_main', message, null, plan, { conversationId });
 
+test('natural requests for a purchase budget use the cash forecast and keep the chosen account', async () => {
+    const id = 'purchase-budget';
+    const original = await ask('Какую максимальную покупку я могу себе позвать в это месяц.', id);
+    assert.match(original.reply, /сегодня можно потратить до .*30 ноября включительно/u);
+    assert.match(original.reply, /Резерв по умолчанию: 100\s000/u);
+    const variant = await ask('Сколько можно потратить на покупку до конца месяца?', 'purchase-budget-variant');
+    assert.equal(variant.reply, original.reply);
+    const reserve = await ask('А по резервному счёту?', id);
+    assert.match(reserve.reply, /Счёт: Резервный счёт/u);
+    const shorter = await ask('А до конца недели?', id);
+    assert.match(shorter.reply, /22 ноября/u);
+    assert.match(shorter.reply, /Счёт: Резервный счёт/u);
+    assert.equal(original.order, undefined);
+});
+
+test('upcoming bills filter the demo deadlines and retain payment actions', async () => {
+    const upcoming = await ask('Что нужно заплатить в ближайшие дни?', 'upcoming-bills');
+    assert.match(upcoming.card.lead, /до 23 ноября включительно/u);
+    assert.deepEqual(upcoming.card.items.map(({ prompt }) => prompt), [
+        'Оплати TR-140', 'Оплати RENT-11',
+    ]);
+    const allBills = await ask('Какие счета к оплате?', 'all-bills');
+    assert.equal(allBills.card.items.length, 6);
+});
+
+test('statement search combines periods and amount bounds, including follow-ups', async () => {
+    const id = 'search-amount-bounds';
+    const range = await ask('Найди операции за октябрь от 82 000 до 95 000 BYN.', id);
+    assert.deepEqual(range.card.items.map(({ title }) => title), ['Поставка материалов', 'Аренда за октябрь']);
+    const strict = await ask('А свыше 95 000 BYN?', id);
+    assert.equal(strict.card.items.length, 4);
+    assert.doesNotMatch(strict.reply, /RENT-10/u);
+    const noRent = await ask('Найди операции за октябрь, кроме аренды.', 'search-exclusion');
+    assert.match(noRent.reply, /Найдено операций: 9/u);
+    assert.ok(noRent.card.items.every(({ subtitle }) => !subtitle.includes('RENT-10')));
+    const rolling = await ask('Найди операции за последние 20 дней.', 'search-rolling-period');
+    assert.match(rolling.reply, /Найдено операций/u);
+    assert.ok(rolling.card.items.length > 1);
+    const dates = await ask('Найди операции с 2026-10-05 по 2026-10-08 от 82 000 до 95 000 BYN.', 'search-date-range');
+    assert.deepEqual(dates.card.items.map(({ title }) => title), ['Поставка материалов', 'Аренда за октябрь']);
+    assert.match((await ask('Найди операции с 2026-02-31 по 2026-03-05.', 'invalid-date-range')).reply, /Уточните даты/u);
+});
+
+test('expense totals and upcoming bills apply combined qualifiers', async () => {
+    const expenses = await ask('Покажи расходы за октябрь, кроме аренды.', 'expense-exclusion');
+    assert.match(expenses.reply, /405\s600/u);
+    const quarter = await ask('Сколько потратили на логистику за прошлый квартал?', 'expense-quarter');
+    assert.match(quarter.reply, /1 июля.*30 сентября/u);
+    const id = 'qualified-upcoming-bills';
+    const bills = await ask('Что надо оплатить в ближайшие 5 дней до 50 000 BYN?', id);
+    assert.match(bills.reply, /до 25 ноября/u);
+    assert.deepEqual(bills.card.items.map(({ prompt }) => prompt), ['Оплати TR-140', 'Оплати FAB-230']);
+    const narrowed = await ask('А на ближайшие 3 дня?', id);
+    assert.deepEqual(narrowed.card.items.map(({ prompt }) => prompt), ['Оплати TR-140']);
+    const paymentList = await ask('Покажи платежи в ближайшие 3 дня.', 'upcoming-payment-list');
+    assert.deepEqual(paymentList.card.items.map(({ prompt }) => prompt), ['Оплати TR-140', 'Оплати RENT-11']);
+    await ask('Какие счета к оплате?', 'bill-amount-refinement');
+    const limited = await ask('Только до 20 000 BYN.', 'bill-amount-refinement');
+    assert.deepEqual(limited.card.items.map(({ prompt }) => prompt), ['Оплати TR-140']);
+});
+
 test('spoken purchase amount and follow-up retain the requested week', async () => {
     const direct = await ask('Что будет, если я куплю печку за сто тысяч на этой неделе?', 'purchase-direct');
     assert.match(direct.card.rows.find(({ label }) => label === 'Сумма покупки').value, /100\s000/u);
@@ -143,9 +204,9 @@ test('meaningful qualifiers are applied or explicitly surfaced before the chatbo
     assert.match(unknownAccount.reply, /Какой именно счёт/u);
     assert.doesNotMatch(unknownAccount.reply, /921\s300/u);
     assert.match((await ask('Расходы на кофе за октябрь.', id)).reply, /как найти «кофе»/u);
-    assert.match((await ask('Расходы на логистику за прошлый квартал.', id)).reply, /указанный период/u);
-    assert.match((await ask('Найди операции свыше 50 000 BYN.', id)).reply, /диапазону суммы/u);
-    assert.match((await ask('Покажи расходы за октябрь, кроме аренды.', id)).reply, /указанное исключение/u);
+    assert.match((await ask('Расходы на логистику за прошлое полугодие.', id)).reply, /указанный период/u);
+    assert.match((await ask('Найди операции от 90 000 до 50 000 BYN.', id)).reply, /диапазону суммы/u);
+    assert.match((await ask('Покажи расходы за октябрь, кроме Демо Космос.', id)).reply, /указанное исключение/u);
     assert.match((await ask('Сколько денег в USD?', id)).reply, /доступны в BYN/u);
     assert.match((await ask('Какое из этих поступлений самое большое?', 'no-list')).reply, /о каком документе или операции/u);
     const conditional = await ask('Оплати аренду, только если хватит на зарплату.', id);
@@ -157,7 +218,7 @@ test('one clarification flow fills account, period, category, filter, and foreca
     const id = 'clarification-slots';
     await ask('Сколько доступно на валютном счёте?', id);
     assert.match((await ask('Резервный.', id)).reply, /Резервный счёт.*119\s500/u);
-    await ask('Расходы на логистику за прошлый квартал.', id);
+    await ask('Расходы на логистику за прошлое полугодие.', id);
     assert.match((await ask('Октябрь.', id)).reply, /31 октября.*29\s500/u);
     await ask('Расходы на кофе за октябрь.', id);
     assert.match((await ask('Аренда.', id)).reply, /31 октября.*95\s000/u);

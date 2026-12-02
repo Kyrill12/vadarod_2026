@@ -22,6 +22,40 @@ function amountOf(text) {
     return minor > 0 ? minor : null;
 }
 
+const moneyNumber = String.raw`\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+`;
+const amountValue = String.raw`(?:${moneyNumber})(?:[,.]\d{1,2})?`;
+const moneyUnit = String.raw`(?:тысяч[а-я]*|тыс\.?)(?:\s+(?:byn|руб[а-я]*))?|byn|br|руб[а-я]*`;
+const moneyRange = new RegExp(String.raw`(?:^|\s)от\s+(${amountValue})\s*(${moneyUnit})?\s+до\s+(${amountValue})\s*(${moneyUnit})(?=$|[\s.,!?])`, 'u');
+const moneyLimit = new RegExp(String.raw`(?:^|\s)(не\s+менее|не\s+более|свыше|более|меньше|дороже|дешевле|от|до)\s+(${amountValue})\s*(${moneyUnit})(?=$|[\s.,!?])`, 'u');
+const toMinor = (value, unit) => Math.round(Number(value.replace(/\s/gu, '').replace(',', '.')) * (unit.startsWith('тыс') ? 100_000 : 100));
+
+export function readAmountFilter(text) {
+    const range = text.match(moneyRange);
+    if (range) {
+        const [phrase, start, unit, end, endUnit] = range;
+        const min = toMinor(start, unit ?? endUnit);
+        const max = toMinor(end, endUnit);
+        return { phrase, min, max, valid: Number.isSafeInteger(min) && Number.isSafeInteger(max) && min <= max };
+    }
+    const limit = text.match(moneyLimit);
+    if (!limit) return null;
+    const [phrase, operator, value, unit] = limit;
+    const minor = toMinor(value, unit);
+    const min = /^(?:от|не\s+менее)$/u.test(operator) ? minor : /^(?:свыше|более|дороже)$/u.test(operator) ? minor + 1 : null;
+    const max = /^(?:до|не\s+более)$/u.test(operator) ? minor : /^(?:меньше|дешевле)$/u.test(operator) ? minor - 1 : null;
+    return { phrase, min, max, valid: Number.isSafeInteger(minor) && Number.isSafeInteger(min ?? max) };
+}
+
+export function matchesAmount(amount, filter) {
+    return !filter || (filter.valid && (filter.min == null || Math.abs(amount) >= filter.min)
+        && (filter.max == null || Math.abs(amount) <= filter.max));
+}
+
+export const splitExclusion = (text) => text.split(/\s+(?:кроме|исключая|за вычетом)\s+/u);
+export function excludedCategory(text) {
+    return Object.keys(categoryWords).find((key) => new RegExp(`^(?:${categoryWords[key]})[а-я]*[.!?]*$`, 'u').test(text)) ?? null;
+}
+
 // "5 ноября", "05.11" or "05.11.2026"; without a year it is the latest such day up to the bank date.
 function dayOf(text, today) {
     const named = text.match(new RegExp(`(?:^|\\s)(\\d{1,2})\\s+(${genitive.join('|')})[а-я]*`, 'u'));
@@ -39,7 +73,10 @@ function dayOf(text, today) {
 
 // What the user asked for: a counterparty, a category, a month or a day, an amount, a document and a direction, each optional.
 export function searchQuery(data, message) {
-    const text = normalize(message);
+    const [positive, exclusion] = splitExclusion(message);
+    const raw = normalize(positive);
+    const amountFilter = readAmountFilter(raw);
+    const text = amountFilter ? raw.replace(amountFilter.phrase, ' ') : raw;
     const words = text.split(/[^a-zа-я0-9-]+/u);
     const documentRef = text.match(/(?:^|[\s«"(])([a-z]+-\d+(?:-\d+)?)(?=$|[\s»".,!?)])/u)?.[1].toUpperCase() ?? null;
     const amountMinor = amountOf(text);
@@ -63,17 +100,18 @@ export function searchQuery(data, message) {
         : /списан|расход|(?:мы|я)\s+(?:за|о)?плат|(?:мы|я)\s+перев|(?:^|\s)(?:кому|поставщик)/u.test(text) ? 'out'
             : !counterparties.length && !documentRef && !amountMinor && /плат|перевод|оплат/u.test(text) ? 'out' : null;
     // A capitalised name that matches no counterparty ("Демо Космос") must not widen the search to everything.
-    const unknownName = counterparties.length ? null : message.trim().split(/\s+/u).slice(1)
+    const unknownName = counterparties.length ? null : positive.trim().split(/\s+/u).slice(1)
         .map((word) => word.replace(/[«»"'.,!?()]/gu, ''))
         .filter((word) => /^[А-ЯЁA-Z][а-яёa-z]{2,}$/u.test(word) && !commonWords.has(normalize(word))
             && !new RegExp(`^(?:${genitive.join('|')}|${Object.values(categoryWords).join('|')})`, 'u').test(normalize(word)))
         .join(' ') || null;
-    return { counterparties, category, month, day, amountMinor, documentRef, direction, unknownName, latestOnly: /последн|когда/u.test(text) };
+    return { counterparties, category, month, day, amountMinor, amountFilter, excludeCategory: exclusion && excludedCategory(normalize(exclusion)),
+        documentRef, direction, unknownName, latestOnly: /последн[а-я]*\s+(?:платеж|перевод|оплат|поступлен|операци|списани)|когда/u.test(text) };
 }
 
 // Something to look for: without any of these the search would just dump the statement.
 export const hasClues = (query) => Boolean(query.counterparties.length || query.category || query.month || query.day || query.from
-    || query.amountMinor || query.documentRef || query.direction);
+    || query.amountMinor || query.amountFilter || query.excludeCategory || query.documentRef || query.direction);
 
 function previousMonth(date) {
     const day = new Date(`${date.slice(0, 7)}-01T00:00:00Z`);
@@ -91,6 +129,8 @@ export function describeQuery(query) {
         query.category ? `категория: ${categoryNames[query.category]}` : null,
         query.documentRef ? `документ: ${query.documentRef}` : null,
         query.amountMinor ? `сумма: ${formatMoney(query.amountMinor)}` : null,
+        query.amountFilter ? `сумма: ${query.amountFilter.phrase.trim()}` : null,
+        query.excludeCategory ? `без категории «${categoryNames[query.excludeCategory]}»` : null,
         query.from ? `период: с ${dateText(query.from)} по ${dateText(query.to)}`
             : query.day ? `дата: ${dateText(query.day)}` : query.month ? `период: ${monthLabel(query.month)}` : 'период: вся выписка',
         query.direction ? (query.direction === 'in' ? 'только поступления' : 'только списания') : null,
@@ -103,10 +143,12 @@ export const searchAgent = {
         return data.transactions.filter((entry) => entry.status === 'booked'
             && (!query.counterparties.length || query.counterparties.some(({ id }) => id === entry.counterparty_id))
             && (!query.category || entry.category === query.category)
+            && entry.category !== query.excludeCategory
             && (!query.month || (entry.booking_date ?? '').startsWith(query.month))
             && (!query.day || entry.booking_date === query.day)
             && (!query.from || (entry.booking_date >= query.from && entry.booking_date <= query.to))
             && (!query.amountMinor || Math.abs(entry.amount_minor) === query.amountMinor)
+            && matchesAmount(entry.amount_minor, query.amountFilter)
             && (!query.documentRef || (entry.document_ref ?? '').toUpperCase() === query.documentRef)
             && (!query.direction || (query.direction === 'in' ? entry.amount_minor > 0 : entry.amount_minor < 0)));
     },
