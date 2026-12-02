@@ -9,6 +9,7 @@ import { createConfirmations } from './confirmations.mjs';
 import { createAudit } from './audit.mjs';
 import { createBankApi } from './bank-api.mjs';
 import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
+import { cashForecast } from './cash-forecast.mjs';
 import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { privateDemoEnabled } from './ai-privacy.mjs';
@@ -154,8 +155,10 @@ const server = createServer(async (request, response) => {
             send(response, 200, { enabled: false });
         } else if (request.method === 'GET' && pathname === '/api/dashboard') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
-            send(response, 200, { ...data, orders: withSchedule(data), summary: analyticsAgent.summary(data),
-                planned: plannedFor(data, plans.list(data.accountId)), tariff: tariffs.status() });
+            const planned = plannedFor(data, plans.list(data.accountId));
+            const orders = withSchedule(data);
+            send(response, 200, { ...data, orders, summary: analyticsAgent.summary(data),
+                planned, forecast: cashForecast({ ...data, orders }, planned), tariff: tariffs.status() });
         } else if (request.method === 'GET' && pathname === '/api/autopay') {
             const data = financeAgent.snapshot(bank, url.searchParams.get('account') || 'acc_main');
             send(response, 200, autopay.list(data, plans.list(data.accountId)));
