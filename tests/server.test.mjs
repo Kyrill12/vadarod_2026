@@ -98,7 +98,7 @@ test('the server root points to the mobile app and plan prices are available thr
     assert.match(await response.text(), /Expo Go/u);
     const { status, body } = await call('GET', '/api/plan');
     assert.equal(status, 200);
-    assert.deepEqual(body.plans.map(({ price_minor }) => price_minor), [null, 800, 1800, 2800]);
+    assert.deepEqual(body.plans.map(({ price_minor }) => price_minor), [null, 2400, 4200, 6500]);
 });
 
 test('a draft reaches Telegram masked, and a code from the bot pays it only in the app', async () => {
