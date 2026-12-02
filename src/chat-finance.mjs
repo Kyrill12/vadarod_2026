@@ -119,7 +119,8 @@ export function unresolvedQualifier(text, intent, continued) {
     if (exclusion !== undefined && (extra !== undefined || !excludedCategory(exclusion.trim()) || !filteredActions.has(action))) {
         return readClarification('filter', { action: 'search', accountScope: intent?.accountScope }, 'Не смог применить указанное исключение. Уточните, какую категорию или какие операции показать.');
     }
-    if (!continued && ['balance', 'all_balances', 'free', 'forecast', 'scheduled', 'tax', 'summary'].includes(action) && (period.test(text) || horizon.test(text))) {
+    if (!continued && ['balance', 'all_balances', 'free', 'forecast', 'scheduled', 'tax', 'summary'].includes(action) && (period.test(text) || horizon.test(text))
+        && !(action === 'forecast' && /хватит/u.test(text))) {
         return readClarification('goal', intent, 'Вижу, что вы указали срок или период. Уточните, что нужно за это время: операции, остаток на дату или прогноз.');
     }
     if (!continued && ['balance', 'free', 'history', 'summary', 'receivables', 'bills', 'forecast'].includes(action)
@@ -199,6 +200,8 @@ export function readFinanceIntent(original) {
         if (/хват|покры|отлож|копил|остат|не хватает|резерв/u.test(text)) return { action: 'tax', coverage: true };
         return { action: 'tax' };
     }
+    // "Хватит ли денег до …?" is a yes/no question: the forecast agent answers it with the reasons and assumptions.
+    if (/хватит/u.test(text) && !delay.test(text) && !minimum.test(text)) return null;
     if (/что\s+(?:будет|если)|а если|хватит|прогноз|остаток|денег|баланс|сколько\s+будет/u.test(text) &&
         (until || delay.test(text) || /самый низкий|минимальн|кассов[а-я]*\s+разрыв/u.test(text))) {
         return { action: 'projection', until, delayText: delay.test(text) ? text : null };

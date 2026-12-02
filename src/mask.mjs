@@ -46,6 +46,16 @@ export const hideAccount = (account) => `счёт ••${String(account?.number
 export function maskText(text, names = []) {
     const known = [...new Set(names.filter(Boolean).flatMap(stems))];
     let result = text.replace(/\p{L}{5,}/gu, (word) => known.some((stem) => word.toLowerCase().startsWith(stem)) ? '[КОНТРАГЕНТ]' : word);
+    // Short words of a name ("Демо" in "Демо Транс") are too common to hide alone, but next to the rest of the name they are part of it.
+    const short = new Set(names.filter(Boolean).flatMap((name) => name.replace(/[«»"]/gu, ' ').split(/[^\p{L}]+/u))
+        .filter((word) => word.length >= 2 && word.length < 5 && !legalWord.test(word)).map((word) => word.toLowerCase()));
+    for (let changed = true; changed && short.size;) {
+        const next = result.replace(/(\p{L}+)(\s+)(?=\[КОНТРАГЕНТ\])|(?<=\[КОНТРАГЕНТ\])(\s+)(\p{L}+)/gu, (match, before, gap, gapAfter, after) =>
+            before !== undefined ? (short.has(before.toLowerCase()) ? `[КОНТРАГЕНТ]${gap}` : match)
+                : (short.has(after.toLowerCase()) ? `${gapAfter}[КОНТРАГЕНТ]` : match));
+        changed = next !== result;
+        result = next;
+    }
     for (const [label, pattern] of rules) result = result.replace(pattern, label);
     // "[КОНТРАГЕНТ] [КОНТРАГЕНТ]" from a two-word name reads as one.
     result = result.replace(/(\[КОНТРАГЕНТ\])(?:\s+\[КОНТРАГЕНТ\])+/gu, '$1');

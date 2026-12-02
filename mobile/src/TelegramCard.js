@@ -51,7 +51,7 @@ export default function TelegramCard() {
         <Card title="Telegram" action={linked ? 'Ещё чат' : 'Подключить'} onAction={connect}>
             <Text style={styles.text}>
                 {linked
-                    ? `Подключено к @${status.bot}: платежи на одобрение, кассовые разрывы, налоги и необычные списания приходят в чат.`
+                    ? `Подключено к @${status.bot}: платежи на одобрение, кассовые разрывы и налоги приходят в чат.`
                     : `Получайте платежи на одобрение и предупреждения в Telegram от @${status.bot}. Деньги не двигаются без вашего решения.`}
             </Text>
             {note ? <Text style={styles.note}>{note}</Text> : null}

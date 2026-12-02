@@ -1,6 +1,5 @@
 import { createServer } from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -91,7 +90,7 @@ function executeOrder(order, method) {
         throw error;
     }
 }
-// The bank API in the organisers' format (/api/v1/...), over the same sandbox bank. Signing pays only with a one-time code.
+// The bank API in the organisers' format (/api/v1/...), over the same demo bank. Signing pays only with a one-time code.
 const bankV1 = createBankV1({ bank, file: localFile('bank-v1.json'), confirmations, executeOrder, audit, orderFacts,
     checkActive: () => tariffs.checkActive() });
 
@@ -111,15 +110,10 @@ const telegram = telegramToken ? createTelegram({
     scheduledOrders: (accountId) => autopay.scheduledOrders(accountId),
     checkActive: () => tariffs.checkActive(),
 }) : null;
-const assets = new Map([
-    ['/', ['index.html', 'text/html; charset=utf-8']],
-    ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
-    ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-    ['/money.js', ['money.js', 'text/javascript; charset=utf-8']],
-    ['/calendar.js', ['calendar.js', 'text/javascript; charset=utf-8']],
-    ['/reminders.js', ['reminders.js', 'text/javascript; charset=utf-8']],
-    ['/notification-worker.js', ['notification-worker.js', 'text/javascript; charset=utf-8']],
-]);
+// The product is the mobile app; the old web version in public/ is no longer served, the server address says where to go.
+const homePage = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ФинПилот</title></head>
+<body><h1>ФинПилот</h1><p>Сервер работает. ФинПилот — мобильное приложение: откройте его на телефоне через Expo Go или в симуляторе.</p></body></html>`;
 const headers = {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -188,9 +182,8 @@ const server = createServer(async (request, response) => {
             return;
         }
         if (request.method === 'POST' && paidActions.test(pathname)) tariffs.checkActive();
-        if (request.method === 'GET' && assets.has(pathname)) {
-            const [file, type] = assets.get(pathname);
-            send(response, 200, await readFile(new URL(`../public/${file}`, import.meta.url)), type);
+        if (request.method === 'GET' && pathname === '/') {
+            send(response, 200, homePage, 'text/html; charset=utf-8');
         } else if (request.method === 'GET' && pathname === '/api/reminders') {
             send(response, 200, { publicKey: bank.push.keys.publicKey,
                 events: listReminders(bank).map((event) => ({ ...event, notification: notificationPayload(event) })) });
@@ -358,7 +351,7 @@ const server = createServer(async (request, response) => {
                 return;
             }
             if (action === 'sms') {
-                // The client picks SMS or a linked Telegram chat; if the bot cannot deliver the code, it goes by the sandbox SMS.
+                // The client picks SMS or a linked Telegram chat; if the bot cannot deliver the code, it goes by the demo SMS.
                 let channel = body.via === 'telegram' && telegram?.status().linked ? 'telegram' : 'sms';
                 let result = confirmations.sms(order, executeOn, channel);
                 if (channel === 'telegram') {
@@ -414,8 +407,15 @@ const server = createServer(async (request, response) => {
             send(response, 404, { error: 'Страница не найдена.' });
         }
     } catch (error) {
-        if (!(error instanceof BankError)) console.error(error);
-        send(response, error.status ?? 500, { error: error.status ? error.message : 'Не удалось выполнить запрос.', ...(error instanceof BankError && error.code && { code: error.code }) });
+        if (!error.status) {
+            // An unexpected failure: the user gets a short number to quote, the details stay in the log and the audit trail.
+            const errorId = randomUUID().slice(0, 8).toUpperCase();
+            console.error(`[Ошибка ${errorId}]`, error);
+            audit.log({ type: 'server_error', error_id: errorId, path: request.url?.split('?')[0], reason: error.message });
+            send(response, 500, { error: `Не удалось выполнить запрос. Номер ошибки: ${errorId}.`, code: 'INTERNAL', error_id: errorId });
+            return;
+        }
+        send(response, error.status, { error: error.message, ...(error instanceof BankError && error.code && { code: error.code }) });
     }
 });
 

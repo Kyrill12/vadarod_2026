@@ -265,7 +265,7 @@ export function openBank() {
         // Every counterparty with an account number, payees and payers alike; the client's own accounts are not counterparties.
         counterparties: () => db.prepare(`SELECT id, name, kind, account_number FROM counterparties
             WHERE company_id = ? AND kind <> 'own' AND account_number IS NOT NULL ORDER BY id`).all(company.id),
-        // A new BYN current account; the sandbox lets the demo start it with some money.
+        // A new BYN current account; the demo bank lets the demo start it with some money.
         openAccount({ name, opening_balance_minor = 0 }) {
             const title = typeof name === 'string' ? name.trim() : '';
             if (!title || title.length > 60) throw new BankError('Назовите счёт: до 60 символов.');
@@ -324,7 +324,7 @@ export function openBank() {
             const receipt = receiptByTransaction.get(company.id, id) ?? null;
             return { ...entry, account: { id: own.id, name: own.name, number: own.number }, order, bill, receipt };
         },
-        // Demo clock: the sandbox lives on the company's business date. Going back does not undo what already happened.
+        // Demo clock: the demo bank lives on the company's business date. Going back does not undo what already happened.
         setBusinessDate(date) {
             if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || Number.isNaN(Date.parse(`${date}T00:00:00Z`))) {
                 throw new BankError('Некорректная дата.');

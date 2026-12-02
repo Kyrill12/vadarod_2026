@@ -39,7 +39,7 @@ export function NewAccountSheet({ onClose, onDone, onPlans }) {
         <Sheet title="Новый счёт" onClose={onClose}>
             <Field label="Название" value={name} onChangeText={setName} placeholder="Например, Налоговый резерв" maxLength={60} autoFocus />
             <Field label="Начальный остаток, BYN" value={opening} onChangeText={setOpening} placeholder="0" keyboardType="decimal-pad"
-                hint="В песочнице счёт можно открыть сразу с деньгами. Номер счёта банк присвоит сам." />
+                hint="В демо-версии счёт можно открыть сразу с деньгами. Номер счёта банк присвоит сам." />
             <Button title="Открыть счёт" onPress={create} disabled={!name.trim()} />
             {error ? <Text style={styles.error}>{error}</Text> : null}
             {code === 'PLAN_LIMIT' ? <Button title="Сравнить тарифы" kind="secondary" onPress={onPlans} /> : null}

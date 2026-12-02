@@ -2,7 +2,7 @@ import { BankError } from './bank.mjs';
 import { faults } from './faults.mjs';
 
 // Mock bank API: fixed endpoints under /bank/v1 over the synthetic database, one error format, demo faults.
-// The agent reaches bank data only through this API; a real sandbox would replace the handlers, not the agent.
+// The agent reaches bank data only through this API; a real bank would replace the handlers, not the agent.
 const codes = { 400: 'VALIDATION_ERROR', 403: 'FORBIDDEN', 404: 'NOT_FOUND', 409: 'CONFLICT', 500: 'INTERNAL_ERROR' };
 const isDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value);
 
