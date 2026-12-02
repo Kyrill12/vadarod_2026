@@ -6,6 +6,7 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { api, apiUrl, hosted, post } from './src/api';
 import { BillSheet, NewAccountSheet, TransferSheet } from './src/AccountForms';
 import ConfirmSheet from './src/ConfirmSheet';
+import GuideSheet, { guideSeen, markGuideSeen } from './src/GuideSheet';
 import HostedAccess from './src/HostedAccess';
 import { dateLabel, formatMoney } from './src/format';
 import { notify } from './src/notifications';
@@ -92,6 +93,19 @@ function Main() {
         }, 5000);
         return () => clearInterval(timer);
     }, [accountId, refresh]);
+
+    // The guide to the app opens by itself once, after the first data has loaded.
+    const loaded = Boolean(data);
+    useEffect(() => {
+        if (!loaded) return;
+        guideSeen().then((seen) => {
+            if (!seen) setSheet((current) => current ?? 'guide');
+        });
+    }, [loaded]);
+    function closeGuide() {
+        markGuideSeen();
+        setSheet(null);
+    }
 
     // The Start trial is over: the plans screen opens by itself and stays until a paid plan is chosen.
     const trialEnded = Boolean(data?.tariff?.trial?.expired);
@@ -316,6 +330,10 @@ function Main() {
                             </Text>
                         </Pressable>
                     ) : null}
+                    <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={() => setSheet('guide')}
+                        accessibilityRole="button" accessibilityLabel="Как пользоваться приложением">
+                        <Feather name="help-circle" size={18} color={colors.ink} />
+                    </Pressable>
                     <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={theme.toggle}
                         accessibilityRole="button" accessibilityLabel={theme.scheme === 'dark' ? 'Светлая тема' : 'Тёмная тема'}>
                         <Feather name={theme.scheme === 'dark' ? 'sun' : 'moon'} size={18} color={colors.ink} />
@@ -384,6 +402,7 @@ function Main() {
                     <Feather name="message-circle" size={24} color={colors.onLime} />
                 </Pressable>
             </View>
+            {data && sheet === 'guide' ? <GuideSheet onClose={closeGuide} onAsk={(question) => { closeGuide(); send(question); }} /> : null}
             {data && sheet === 'account' ? <NewAccountSheet onClose={() => setSheet(null)} onDone={accountOpened} onPlans={() => openPlans()} /> : null}
             {data?.tariff && sheet === 'plans' ? <PlansSheet tariff={data.tariff} reason={planReason} onClose={() => setSheet(null)} onChanged={planChanged} /> : null}
             {data && account && sheet === 'transfer' ? (
