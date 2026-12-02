@@ -4,16 +4,57 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { test } from 'node:test';
-import { orchestratorAgent as chat } from '../src/agents.mjs';
 import { createBankApi } from '../src/bank-api.mjs';
 import { openBank } from '../src/bank.mjs';
 import { transcribe, voiceStatus } from '../src/voice.mjs';
+import { chatProviders } from '../src/chat-provider.mjs';
 
 process.env.FINPILOT_DB = join(mkdtempSync(join(tmpdir(), 'finpilot-chat-')), 'bank.sqlite');
 process.env.FINPILOT_PRIVATE_DEMO = '1';
 delete process.env.FINPILOT_LOCAL_CHAT_URL;
+const { orchestratorAgent: chat } = await import('../src/agents.mjs');
 const { client } = createBankApi(openBank());
 const ask = (message, conversationId = 'test', plan) => chat.answer(client, 'acc_main', message, null, plan, { conversationId });
+
+test('cash sufficiency honours the requested date and charts the same daily balances', async () => {
+    const id = 'cash-sufficiency-deadline';
+    const month = await ask('Хватит ли мне денег до конца месяца?', id);
+    assert.equal(month.card.chart.points.at(-1).date, '2026-11-30');
+    const short = await ask('Хватит ли денег до 22 ноября?', id);
+    assert.match(short.reply, /^Да, хватит до 22 ноября/u);
+    assert.deepEqual(short.card.chart.points.map(({ date }) => date), ['2026-11-20', '2026-11-21', '2026-11-22']);
+    const followUp = await ask('А до 23 ноября?', id);
+    assert.equal(followUp.card.chart.points.at(-1).date, '2026-11-23');
+});
+
+test('cloud classification requires explicit opt-in even when an API key is configured', () => {
+    const keys = ['FINPILOT_PRIVATE_DEMO', 'FINPILOT_ALLOW_CLOUD_AI', 'AIAI_API_KEY'];
+    const previous = keys.map((key) => process.env[key]);
+    try {
+        delete process.env.FINPILOT_PRIVATE_DEMO;
+        delete process.env.FINPILOT_ALLOW_CLOUD_AI;
+        process.env.AIAI_API_KEY = 'test-key';
+        assert.ok(chatProviders().every(({ local }) => local));
+        process.env.FINPILOT_ALLOW_CLOUD_AI = '1';
+        assert.ok(chatProviders().some(({ name }) => name === 'AIAI.BY'));
+        process.env.FINPILOT_PRIVATE_DEMO = '1';
+        assert.ok(chatProviders().every(({ local }) => local));
+    } finally {
+        keys.forEach((key, index) => {
+            if (previous[index] === undefined) delete process.env[key];
+            else process.env[key] = previous[index];
+        });
+    }
+});
+
+test('conversation filters survive reloading persisted context', async () => {
+    const conversationId = 'reload-context';
+    await ask('Сколько потратили на аренду за октябрь?', conversationId);
+    const { orchestratorAgent: reloaded } = await import('../src/agents.mjs?reload-context');
+    const followUp = await reloaded.answer(client, 'acc_main', 'А за сентябрь?', null, null, { conversationId });
+    assert.match(followUp.reply, /30 сентября/u);
+    assert.match(followUp.reply, /аренд/iu);
+});
 
 test('natural requests for a purchase budget use the cash forecast and keep the chosen account', async () => {
     const id = 'purchase-budget';
@@ -28,6 +69,11 @@ test('natural requests for a purchase budget use the cash forecast and keep the 
     assert.match(shorter.reply, /22 ноября/u);
     assert.match(shorter.reply, /Счёт: Резервный счёт/u);
     assert.equal(original.order, undefined);
+    const tomorrow = await ask('Сколько могу потратить на покупку завтра, сохранив резерв 200 000 BYN?', 'purchase-budget-tomorrow');
+    assert.match(tomorrow.reply, /21 ноября.*30 ноября/u);
+    assert.match(tomorrow.reply, /Резерв из запроса: 200\s000/u);
+    const missing = await ask('Сколько можно потратить на покупку с резервом?', 'purchase-budget-missing-reserve');
+    assert.match(missing.reply, /Укажите сумму резерва/u);
 });
 
 test('upcoming bills filter the demo deadlines and retain payment actions', async () => {
@@ -61,6 +107,8 @@ test('statement search combines periods and amount bounds, including follow-ups'
 test('expense totals and upcoming bills apply combined qualifiers', async () => {
     const expenses = await ask('Покажи расходы за октябрь, кроме аренды.', 'expense-exclusion');
     assert.match(expenses.reply, /405\s600/u);
+    assert.equal(expenses.card.items[0].bar, 1);
+    assert.equal(expenses.card.items.find(({ title }) => title === 'Демо Снабжение').bar, 82_000 / 245_000);
     const quarter = await ask('Сколько потратили на логистику за прошлый квартал?', 'expense-quarter');
     assert.match(quarter.reply, /1 июля.*30 сентября/u);
     const id = 'qualified-upcoming-bills';
@@ -152,6 +200,8 @@ test('a timeframe correction and a metric follow-up refine the same forecast', a
     assert.match((await ask('Ой, к 10 декабря.', id)).reply, /10 декабря/u);
     const low = await ask('А какой самый низкий остаток до этой даты?', id);
     assert.match(low.reply, /^Самый низкий прогнозный остаток до 10 декабря/u);
+    assert.equal(low.card.chart.points[0].date, '2026-11-20');
+    assert.equal(low.card.chart.points.at(-1).date, '2026-12-10');
     assert.match((await ask('В какой день он будет?', id)).reply, /^Самый низкий прогнозный остаток до 10 декабря/u);
 });
 

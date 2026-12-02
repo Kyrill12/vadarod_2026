@@ -6,16 +6,16 @@ import { BankError } from './bank.mjs';
 // weekly_requests — messages to the assistant per week; voice_seconds — voice recordings per week;
 // autopay — autopayments approved at the same time; what_if — depth of the "что если" forecast (null: not included);
 // search_days — how far back the assistant searches the statement; multi_actions — actions in one message;
-// reports — statement export. Prices are not set yet: price_minor stays null until the team agrees on them.
+// reports — statement export. Paid plans use monthly prices in BYN minor units.
 // Start is a free trial: trial_days after it begins, and only once. After that every action waits for a paid plan.
 export const plans = [
     { id: 'start', name: 'Start', free: true, trial_days: 7, price_minor: null, weekly_requests: 15, accounts: 1, voice_seconds: 180,
         autopay: 3, what_if: null, search_days: 30, multi_actions: 1, reports: false },
-    { id: 'standard', name: 'Standard', free: false, price_minor: null, weekly_requests: 300, accounts: 2, voice_seconds: null,
+    { id: 'standard', name: 'Standard', free: false, price_minor: 800, weekly_requests: 300, accounts: 2, voice_seconds: null,
         autopay: 5, what_if: 'basic', search_days: 90, multi_actions: 2, reports: false },
-    { id: 'pro', name: 'Pro', free: false, price_minor: null, weekly_requests: 750, accounts: 4, voice_seconds: null,
+    { id: 'pro', name: 'Pro', free: false, price_minor: 1800, weekly_requests: 750, accounts: 4, voice_seconds: null,
         autopay: 7, what_if: 'extended', search_days: 365, multi_actions: 4, reports: true },
-    { id: 'max', name: 'Max', free: false, price_minor: null, weekly_requests: 1250, accounts: null, voice_seconds: null,
+    { id: 'max', name: 'Max', free: false, price_minor: 2800, weekly_requests: 1250, accounts: null, voice_seconds: null,
         autopay: null, what_if: 'full', search_days: null, multi_actions: 8, reports: true },
 ];
 export const whatIfLevels = { basic: 1, extended: 2, full: 3 };

@@ -1,4 +1,6 @@
 import { StyleSheet, Text, View } from 'react-native';
+import Svg, { Circle, Line, Path } from 'react-native-svg';
+import { dateLabel, formatMoney } from './format';
 import { Button } from './ui';
 import { glass, themed, useColors } from './theme';
 
@@ -7,6 +9,32 @@ const palette = (colors) => ({
     badgeBackgrounds: { warning: colors.warningBg, info: colors.infoBg },
     heroBackgrounds: { positive: colors.successBg, negative: colors.errorBg },
 });
+
+function BalanceChart({ chart, styles, colors }) {
+    const points = chart.points;
+    const values = points.map(({ balance }) => balance);
+    const low = Math.min(...values);
+    const high = Math.max(...values);
+    const min = low < 0 && high > 0 ? low : Math.min(low, high - 100);
+    const x = (index) => 6 + 288 * index / (points.length - 1);
+    const y = (value) => 8 + 74 * (high - value) / (high - min);
+    const path = points.map(({ balance }, index) => index ? `H${x(index)} V${y(balance)}` : `M${x(index)} ${y(balance)}`).join(' ');
+    const lowest = values.indexOf(low);
+    return (
+        <View style={styles.chart} accessible accessibilityLabel={`${chart.title}. Минимум ${formatMoney(low)} ${dateLabel(points[lowest].date)}. Максимум ${formatMoney(high)}.`}>
+            <Text style={styles.itemTitle}>{chart.title}</Text>
+            <Svg width="100%" height={90} viewBox="0 0 300 90" preserveAspectRatio="none">
+                {low < 0 && high > 0 && <Line x1={6} x2={294} y1={y(0)} y2={y(0)} stroke={colors.muted} strokeDasharray="4 4" />}
+                <Path d={path} fill="none" stroke={colors.info} strokeWidth={2.5} />
+                <Circle cx={x(lowest)} cy={y(low)} r={4} fill={low < 0 ? colors.error : colors.info} />
+            </Svg>
+            <View style={styles.chartLabels}>
+                <Text style={styles.muted}>{dateLabel(points[0].date)}</Text>
+                <Text style={styles.muted}>{dateLabel(points.at(-1).date)}</Text>
+            </View>
+        </View>
+    );
+}
 
 // Structured answer from the assistant; the server sends money already formatted.
 export default function ChatCard({ card, onPrompt, onOpen }) {
@@ -23,20 +51,24 @@ export default function ChatCard({ card, onPrompt, onOpen }) {
                     <Text style={[styles.heroValue, toneColors[heroTone] && { color: toneColors[heroTone] }]}>{card.hero.value}</Text>
                 </View>
             ) : null}
+            {card.chart?.points?.length > 1 && <BalanceChart chart={card.chart} styles={styles} colors={colors} />}
             {(card.items ?? []).map((item, index) => (
-                <View key={`${item.title}-${index}`} style={[styles.item, index && styles.divider]}>
-                    <View style={styles.itemCopy}>
-                        <Text style={styles.itemTitle}>{item.title}</Text>
-                        {item.subtitle ? <Text style={styles.muted}>{item.subtitle}</Text> : null}
-                        {item.badge ? (
-                            <Text style={[styles.badge, { backgroundColor: badgeBackgrounds[item.badge.tone] ?? colors.bg,
-                                color: toneColors[item.badge.tone] ?? colors.muted }]}>{item.badge.text}</Text>
-                        ) : null}
+                <View key={`${item.title}-${index}`}>
+                    <View style={[styles.item, index > 0 && styles.divider]}>
+                        <View style={styles.itemCopy}>
+                            <Text style={styles.itemTitle}>{item.title}</Text>
+                            {item.subtitle ? <Text style={styles.muted}>{item.subtitle}</Text> : null}
+                            {item.badge ? (
+                                <Text style={[styles.badge, { backgroundColor: badgeBackgrounds[item.badge.tone] ?? colors.bg,
+                                    color: toneColors[item.badge.tone] ?? colors.muted }]}>{item.badge.text}</Text>
+                            ) : null}
+                        </View>
+                        <View style={styles.itemSide}>
+                            {item.amount ? <Text style={[styles.amount, toneColors[item.tone] && { color: toneColors[item.tone] }]}>{item.amount}</Text> : null}
+                            {item.prompt ? <Button title={item.action ?? 'Выбрать'} kind="secondary" small onPress={() => onPrompt(item.prompt)} /> : null}
+                        </View>
                     </View>
-                    <View style={styles.itemSide}>
-                        {item.amount ? <Text style={[styles.amount, toneColors[item.tone] && { color: toneColors[item.tone] }]}>{item.amount}</Text> : null}
-                        {item.prompt ? <Button title={item.action ?? 'Выбрать'} kind="secondary" small onPress={() => onPrompt(item.prompt)} /> : null}
-                    </View>
+                    {item.bar > 0 && <View style={styles.barTrack}><View style={[styles.barFill, { width: `${100 * item.bar}%` }]} /></View>}
                 </View>
             ))}
             {(card.rows ?? []).map((row) => (
@@ -62,6 +94,10 @@ export default function ChatCard({ card, onPrompt, onOpen }) {
 }
 
 const useStyles = themed((colors) => ({
+    chart: { gap: 5 },
+    chartLabels: { flexDirection: 'row', justifyContent: 'space-between' },
+    barTrack: { height: 5, borderRadius: 4, backgroundColor: colors.infoBg, overflow: 'hidden' },
+    barFill: { height: '100%', backgroundColor: colors.info, borderRadius: 4 },
     card: { ...glass(colors, 20), padding: 14, gap: 10, marginTop: 8 },
     title: { color: colors.muted, fontWeight: '700', fontSize: 14 },
     hero: { backgroundColor: colors.hero, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 12 },

@@ -18,7 +18,7 @@ export function chatProviders() {
         : localEndpoint(process.env.FINPILOT_LLM_URL, '/v1/chat/completions');
     const model = process.env.FINPILOT_LOCAL_CHAT_MODEL?.trim() || process.env.FINPILOT_LLM_MODEL?.trim() || 'qwen2.5:3b';
     if (endpoint) providers.push({ name: 'Ollama', local: true, endpoint, model, key: process.env.FINPILOT_LOCAL_CHAT_KEY?.trim() });
-    if (process.env.FINPILOT_PRIVATE_DEMO === '1' || process.env.FINPILOT_ALLOW_CLOUD_AI === '0') return providers;
+    if (process.env.FINPILOT_PRIVATE_DEMO === '1' || process.env.FINPILOT_ALLOW_CLOUD_AI !== '1') return providers;
     const aiai = process.env.AIAI_API_KEY?.trim();
     const key = process.env.OPENAI_API_KEY?.trim();
     if (aiai) providers.push({ name: 'AIAI.BY', endpoint: 'https://api.aiai.by/v1/chat/completions',

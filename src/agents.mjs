@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { BankError } from './bank.mjs';
@@ -8,7 +8,7 @@ import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agen
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { chatProviders } from './chat-provider.mjs';
-import { accountScopedActions, askReadClarification, continueFinance, fillReadClarification, financeAnswer, financeTopic, periodBounds,
+import { accountScopedActions, askReadClarification, continueFinance, endDate, fillReadClarification, financeAnswer, financeTopic, periodBounds,
     readAccountScope, readClarification, readFinanceIntent, readPurchaseBudget, readSlots, resumeFinance, unresolvedQualifier } from './chat-finance.mjs';
 import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
@@ -241,7 +241,9 @@ function loadConversations() {
 function saveConversations() {
     try {
         mkdirSync(dirname(conversationsFile), { recursive: true });
-        writeFileSync(conversationsFile, JSON.stringify([...conversations], toJson));
+        const temporaryFile = `${conversationsFile}.${process.pid}.tmp`;
+        writeFileSync(temporaryFile, JSON.stringify([...conversations], toJson));
+        renameSync(temporaryFile, conversationsFile);
     } catch (error) {
         console.warn(`Контекст чата не сохранён: ${error.message}`);
     }
@@ -366,11 +368,13 @@ const billFacts = (entries) => entries.map((entry) => `${entry.document_ref ?? e
 function runBalance(start, events) {
     let balance = start;
     let low = { minor: start, date: null };
+    const closing = new Map();
     for (const event of [...events].sort((a, b) => a.date.localeCompare(b.date) || a.delta - b.delta)) {
         balance += event.delta;
+        closing.set(event.date, balance);
         if (balance < low.minor) low = { minor: balance, date: event.date };
     }
-    return { end: balance, low };
+    return { end: balance, low, closing };
 }
 
 // With no salary bill in the bank, the last salary paid stands in for it, and the reply says it is an estimate.
@@ -395,11 +399,16 @@ function estimatePayroll(data, position, outflows, trace) {
     return { id: 'payroll_estimate', document_ref: 'зарплата (оценка)', counterparty_name: last.counterparty_name, amount_minor: amount, date, category: 'payroll', estimated: true };
 }
 
-function forecast(data, trace) {
+function forecast(data, trace, intent) {
     const position = financeAgent.position(data);
-    const end = position.period_end;
+    const today = position.as_of;
+    const end = intent.until ? endDate(intent.until, position) : intent.when ? periodBounds(intent.when, today)[1] : position.period_end;
+    if (!end || end < today || end > daysBefore(today, -365)) {
+        return askReadClarification(trace, readClarification('date', intent, 'Укажите дату прогноза в пределах ближайших 365 дней.'));
+    }
     const outflows = position.outflows.filter(({ date }) => date <= end);
-    const payroll = estimatePayroll(data, position, outflows, trace);
+    const estimate = estimatePayroll(data, position, position.outflows.filter(({ date }) => date <= position.period_end), trace);
+    const payroll = estimate && estimate.date <= end ? estimate : null;
     if (payroll) outflows.push(payroll);
     const billed = outflows.filter(({ estimated }) => !estimated);
     const inflows = position.inflows.filter(({ date }) => date <= end);
@@ -444,6 +453,15 @@ function forecast(data, trace) {
         { label: 'Останется на конец периода', value: formatMoney(hoped.end), tone: hoped.end < 0 ? 'negative' : null },
         { label: 'Без поступлений', value: formatMoney(safe.end), tone: safe.end < 0 ? 'negative' : 'warning' },
     ] };
+    if (end > today) {
+        const points = [];
+        let balance = available;
+        for (let date = today; date <= end; date = daysBefore(date, -1)) {
+            balance = hoped.closing.get(date) ?? balance;
+            points.push({ date, balance });
+        }
+        card.chart = { title: 'Остаток на конец дня с ожидаемыми поступлениями', points };
+    }
     return { reply: reply.join('\n'), card };
 }
 
@@ -735,7 +753,7 @@ async function respond(api, accountId, message, intent, trace, audit, options) {
             if (funds.expected_minor) trace.assumptions.push(`Ожидаемые поступления ${formatMoney(funds.expected_minor)} сознательно не учитываю: пока деньги не зачислены, на них нельзя рассчитывать.`);
             return simple(financeAgent.free(data), financeCards.free(data));
         }
-        case 'forecast': return forecast(data, trace);
+        case 'forecast': return forecast(data, trace, intent);
         case 'what_if': return whatIf(data, intent.text, trace, plan, intent.timing);
         case 'search': return search(data, message, trace, plan, intent);
         case 'repeat': return repeat(api, data, message, trace, audit);

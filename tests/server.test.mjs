@@ -88,6 +88,17 @@ test('masking hides names, requisites and amounts in free text', () => {
     assert.equal(hideAccount({ number: 'BY13FINP30121054983909034915' }), 'счёт ••4915');
     const { text } = maskText('Оплати Демо Трансу 18 600 BYN по TR-140 на BY13FINP30121054983909034915', ['Демо Транс']);
     assert.doesNotMatch(text, /Демо|18 600|TR-140|BY13/u);
+    assert.equal(maskText('Оплати Демо-Трансу', ['Демо Транс']).text, 'Оплати [КОНТРАГЕНТ]');
+});
+
+test('the server root points to the mobile app and plan prices are available through the API', async () => {
+    const response = await fetch(base + '/');
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get('content-type'), /text\/html/u);
+    assert.match(await response.text(), /Expo Go/u);
+    const { status, body } = await call('GET', '/api/plan');
+    assert.equal(status, 200);
+    assert.deepEqual(body.plans.map(({ price_minor }) => price_minor), [null, 800, 1800, 2800]);
 });
 
 test('a draft reaches Telegram masked, and a code from the bot pays it only in the app', async () => {

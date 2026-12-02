@@ -62,6 +62,11 @@ export function updatePurchaseReserve(question, message) {
     return `${base} резерв ${value[0]}`;
 }
 
+export function readPurchaseReserve(text) {
+    const [, reserve] = normalizePurchaseAmounts(text).split(reserveMarker);
+    return reserve === undefined ? undefined : readAmount(reserve, { reserve: true });
+}
+
 function readAmount(text, { reserve = false } = {}) {
     const matches = [...text.matchAll(amount)];
     if (matches.length !== 1) return null;

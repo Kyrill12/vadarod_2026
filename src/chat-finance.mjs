@@ -1,5 +1,6 @@
 import { formatMoney } from '../public/money.js';
 import { cashForecast } from './cash-forecast.mjs';
+import { readPurchaseReserve } from './purchase-scenario.mjs';
 import { dateText, financeAgent, signedMoney } from './finance-agent.mjs';
 import { excludedCategory, matchesAmount, readAmountFilter, searchCategory, searchQuery, splitExclusion } from './search-agent.mjs';
 
@@ -72,7 +73,7 @@ export function fillReadClarification({ slot, base }, text) {
         const short = text.replace(/[?.!]+$/u, '').trim();
         const when = readPeriod(short) ?? readPeriod(`за ${short}`);
         const until = short.match(horizon)?.[0] ?? `на ${short}`.match(horizon)?.[0];
-        if (slot === 'date') return until ? { ...base, action: base?.action === 'purchase_budget' ? 'purchase_budget' : 'projection', until, tax: false } : null;
+        if (slot === 'date') return until ? { ...base, action: ['purchase_budget', 'forecast'].includes(base?.action) ? base.action : 'projection', until, tax: false } : null;
         if (!when) return null;
         if (base?.action === 'aggregate') return { ...base, when };
         if (base?.action === 'due_list') return { ...base, when, until: null };
@@ -120,7 +121,7 @@ export function unresolvedQualifier(text, intent, continued) {
         return readClarification('filter', { action: 'search', accountScope: intent?.accountScope }, 'Не смог применить указанное исключение. Уточните, какую категорию или какие операции показать.');
     }
     if (!continued && ['balance', 'all_balances', 'free', 'forecast', 'scheduled', 'tax', 'summary'].includes(action) && (period.test(text) || horizon.test(text))
-        && !(action === 'forecast' && /хватит/u.test(text))) {
+        && !(action === 'forecast' && (intent.until || intent.when))) {
         return readClarification('goal', intent, 'Вижу, что вы указали срок или период. Уточните, что нужно за это время: операции, остаток на дату или прогноз.');
     }
     if (!continued && ['balance', 'free', 'history', 'summary', 'receivables', 'bills', 'forecast'].includes(action)
@@ -174,8 +175,11 @@ export function readPurchaseBudget(text) {
     const capacity = /максим|предел|потолок|допустим|по карману|позвол|позвать|безопасно|сколько.*(?:могу|можно)|(?:могу|можно).*(?:сколько|какую сумму)/u;
     if (!spending.test(text) || !capacity.test(text) || !/сколько|как(?:ая|ой|ое|ую|ие)|сумм|лимит|предел|потолок|максимум/u.test(text)) return null;
     const until = text.match(horizon)?.[0];
-    const when = readPeriod(text.replace(/в\s+это\s+месяц/u, 'в этом месяце')) ?? text.match(upcomingDays)?.[0];
-    return { action: 'purchase_budget', when, until };
+    const purchaseDay = /(?:^|\s)(послезавтра|завтра|сегодня)(?![а-я])/u;
+    const timingText = until ? text.replace(until, ' ') : text;
+    const timing = timingText.match(purchaseDay)?.[1];
+    const when = readPeriod(timingText.replace(purchaseDay, ' ').replace(/в\s+это\s+месяц/u, 'в этом месяце')) ?? text.match(upcomingDays)?.[0];
+    return { action: 'purchase_budget', when, until, timing, reserveMinor: readPurchaseReserve(text) };
 }
 
 export function readFinanceIntent(original) {
@@ -201,7 +205,7 @@ export function readFinanceIntent(original) {
         return { action: 'tax' };
     }
     // "Хватит ли денег до …?" is a yes/no question: the forecast agent answers it with the reasons and assumptions.
-    if (/хватит/u.test(text) && !delay.test(text) && !minimum.test(text)) return null;
+    if (/хватит|хватает/u.test(text) && !delay.test(text) && !minimum.test(text)) return { action: 'forecast', until, when };
     if (/что\s+(?:будет|если)|а если|хватит|прогноз|остаток|денег|баланс|сколько\s+будет/u.test(text) &&
         (until || delay.test(text) || /самый низкий|минимальн|кассов[а-я]*\s+разрыв/u.test(text))) {
         return { action: 'projection', until, delayText: delay.test(text) ? text : null };
@@ -300,7 +304,7 @@ export function continueFinance(previous, text) {
         if (/^(?:покажи[, ]+)?что (?:еще )?(?:надо )?оплатить до (?:этой даты|него|тогда)/u.test(short)) {
             return { action: 'due_list', until: intent.until ?? (tax ? null : 'до конца месяца'), tax };
         }
-        if (deadlineOnly) return { ...intent, action: 'projection', until, tax: false };
+        if (deadlineOnly) return { ...intent, action: intent.action === 'forecast' ? 'forecast' : 'projection', until, tax: false };
         if (intent.action !== 'tax' && minimum.test(short)) return { ...intent, action: 'projection', focus: 'minimum' };
     }
     if (['receivables', 'bills', 'due_list'].includes(intent.action)) {
@@ -347,7 +351,7 @@ export function periodBounds(when, today) {
     return [new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10), new Date(Date.UTC(year, month + 1, 0)).toISOString().slice(0, 10)];
 }
 
-function endDate(until, position) {
+export function endDate(until, position) {
     if (/конц[ау]\s+(?:этой\s+)?недел/u.test(until ?? '')) return periodBounds('эта неделя', position.as_of)[1];
     if (!until || /конц/u.test(until)) return position.period_end;
     if (/зарплат/u.test(until)) return position.outflows.find((item) => item.category === 'payroll')?.date;
@@ -526,13 +530,21 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
                     return answer(items.length ? 'Операции, из которых сложилась разница.' : 'В обоих периодах подходящих операций нет.', rows, items);
                 }
             }
+            const ranked = [...groups].sort((a, b) => b[1] - a[1]).slice(0, 8);
             return answer(`${intent.direction === 'out' ? 'Расходы' : 'Поступления'} с ${dateText(start)} по ${dateText(end)} — ${formatMoney(total)}.`,
                 rows,
-                [...groups].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([title, amount]) => ({ title, amount: formatMoney(amount) })));
+                ranked.map(([title, amount]) => ({ title, amount: formatMoney(amount),
+                    ...(ranked.length > 1 ? { bar: amount / ranked[0][1] } : {}) })));
         }
         case 'purchase_budget':
         case 'projection': {
-            const end = intent.until ? endDate(intent.until, position) : intent.tax ? taxEnd : intent.when ? periodBounds(intent.when, today)[1] : position.period_end;
+            const purchaseDate = shift(today, intent.timing === 'послезавтра' ? 2 : intent.timing === 'завтра' ? 1 : 0);
+            const purchaseMonth = new Date(purchaseDate);
+            const defaultEnd = intent.action === 'purchase_budget' && purchaseDate > position.period_end
+                ? new Date(Date.UTC(purchaseMonth.getUTCFullYear(), purchaseMonth.getUTCMonth() + 1, 0)).toISOString().slice(0, 10)
+                : position.period_end;
+            const end = intent.until ? endDate(intent.until, position) : intent.tax ? taxEnd : intent.when ? periodBounds(intent.when, today)[1]
+                : defaultEnd;
             if (!end || end < today) return askReadClarification(trace, readClarification('date', intent, 'Укажите будущую дату прогноза. Например, «до 15 декабря».'));
             const baseline = cashForecast(data, planned, { allDays: true });
             const day = baseline.daily.find((entry) => entry.date === end);
@@ -540,14 +552,21 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
             const low = baseline.daily.filter((entry) => entry.date <= end).reduce((min, entry) => entry.balance < min.balance ? entry : min,
                 { date: today, balance: available });
             if (intent.action === 'purchase_budget') {
-                const budget = Math.max(0, low.balance - reserveMinor);
-                trace.assumptions.push('Покупка сегодня с выбранного счёта. Учтены ожидаемые поступления и платежи до конца периода.');
-                const lead = budget ? `По прогнозу, сегодня можно потратить до ${formatMoney(budget)} и сохранить резерв до ${dateText(end)} включительно.`
-                    : `По прогнозу, на покупку сегодня нет свободной суммы при резерве ${formatMoney(reserveMinor)} до ${dateText(end)}.`;
+                if (intent.reserveMinor === null) return answer('Укажите сумму резерва. Например, «сохранив резерв 200 000 BYN».');
+                if (purchaseDate > end) return askReadClarification(trace, readClarification('date', intent, 'Укажите дату окончания прогноза не раньше дня покупки.'));
+                const reserve = intent.reserveMinor ?? reserveMinor;
+                const opening = baseline.daily.find((entry) => entry.date === shift(purchaseDate, -1))?.balance ?? available;
+                const purchaseLow = baseline.daily.filter((entry) => entry.date >= purchaseDate && entry.date <= end)
+                    .reduce((min, entry) => entry.balance < min.balance ? entry : min, { date: purchaseDate, balance: opening });
+                const budget = Math.max(0, purchaseLow.balance - reserve);
+                const purchaseLabel = purchaseDate === today ? 'сегодня' : dateText(purchaseDate);
+                trace.assumptions.push('Покупка с выбранного счёта. Учтены ожидаемые поступления и платежи до конца периода.');
+                const lead = budget ? `По прогнозу, ${purchaseLabel} можно потратить до ${formatMoney(budget)} и сохранить резерв до ${dateText(end)} включительно.`
+                    : `По прогнозу, на покупку ${purchaseLabel} нет свободной суммы при резерве ${formatMoney(reserve)} до ${dateText(end)}.`;
                 return answer(lead, [
                     { label: 'Счёт', value: position.account_name },
-                    { label: 'Резерв по умолчанию', value: formatMoney(reserveMinor) },
-                    { label: `Минимум без покупки · ${dateText(low.date)}`, value: formatMoney(low.balance) },
+                    { label: intent.reserveMinor === undefined ? 'Резерв по умолчанию' : 'Резерв из запроса', value: formatMoney(reserve) },
+                    { label: `Минимум без покупки · ${dateText(purchaseLow.date)}`, value: formatMoney(purchaseLow.balance) },
                 ]);
             }
             const rows = [{ label: 'Остаток к дате', value: formatMoney(day.balance) },
@@ -583,8 +602,14 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
                     : `Сдвинул на ${days} дн. ожидаемые поступления: ${matches.map((item) => item.document_ref ?? item.id).join(', ')}.`);
             }
             trace.assumptions.push('Прогноз учитывает ожидаемые поступления, известные платежи и оценку по истории счёта.');
-            return answer(intent.focus === 'minimum' ? `Самый низкий прогнозный остаток до ${dateText(end)} — ${formatMoney(low.balance)} ${dateText(low.date)}.`
+            const result = answer(intent.focus === 'minimum' ? `Самый низкий прогнозный остаток до ${dateText(end)} — ${formatMoney(low.balance)} ${dateText(low.date)}.`
                 : `Прогноз по счёту «${position.account_name}» на ${dateText(end)}.`, rows);
+            const points = baseline.daily.filter(({ date }) => date <= end);
+            if (points.length > 1) result.card.chart = {
+                title: intent.delayText ? 'Базовый прогноз по дням' : 'Остаток на конец дня',
+                points: points.map(({ date, balance }) => ({ date, balance })),
+            };
+            return result;
         }
         default: return null;
     }

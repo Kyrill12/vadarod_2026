@@ -50,7 +50,7 @@ export function maskText(text, names = []) {
     const short = new Set(names.filter(Boolean).flatMap((name) => name.replace(/[«»"]/gu, ' ').split(/[^\p{L}]+/u))
         .filter((word) => word.length >= 2 && word.length < 5 && !legalWord.test(word)).map((word) => word.toLowerCase()));
     for (let changed = true; changed && short.size;) {
-        const next = result.replace(/(\p{L}+)(\s+)(?=\[КОНТРАГЕНТ\])|(?<=\[КОНТРАГЕНТ\])(\s+)(\p{L}+)/gu, (match, before, gap, gapAfter, after) =>
+        const next = result.replace(/(\p{L}+)([\s\-‐‑–—]+)(?=\[КОНТРАГЕНТ\])|(?<=\[КОНТРАГЕНТ\])([\s\-‐‑–—]+)(\p{L}+)/gu, (match, before, gap, gapAfter, after) =>
             before !== undefined ? (short.has(before.toLowerCase()) ? `[КОНТРАГЕНТ]${gap}` : match)
                 : (short.has(after.toLowerCase()) ? `${gapAfter}[КОНТРАГЕНТ]` : match));
         changed = next !== result;
@@ -58,6 +58,6 @@ export function maskText(text, names = []) {
     }
     for (const [label, pattern] of rules) result = result.replace(pattern, label);
     // "[КОНТРАГЕНТ] [КОНТРАГЕНТ]" from a two-word name reads as one.
-    result = result.replace(/(\[КОНТРАГЕНТ\])(?:\s+\[КОНТРАГЕНТ\])+/gu, '$1');
+    result = result.replace(/(\[КОНТРАГЕНТ\])(?:[\s\-‐‑–—]+\[КОНТРАГЕНТ\])+/gu, '$1');
     return { text: result, masked: result.match(/\[(?:СЧЁТ|EMAIL|ТЕЛЕФОН|КОНТРАГЕНТ|УНП|ДОКУМЕНТ|СУММА|ЧИСЛО)\]/gu)?.length ?? 0 };
 }
