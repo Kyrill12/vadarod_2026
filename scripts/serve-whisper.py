@@ -32,6 +32,11 @@ def main():
             self.end_headers()
             self.wfile.write(payload)
 
+        def do_GET(self):
+            if self.path == "/health":
+                return self.send_json(200, {"ok": True})
+            return self.send_json(404, {"error": "Unknown endpoint"})
+
         def do_POST(self):
             if self.path != "/v1/audio/transcriptions":
                 return self.send_json(404, {"error": "Unknown endpoint"})

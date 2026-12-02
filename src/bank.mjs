@@ -262,6 +262,9 @@ export function openBank() {
             };
         },
         inspect, draftPayment, draftPayments, confirm,
+        // Every counterparty with an account number, payees and payers alike; the client's own accounts are not counterparties.
+        counterparties: () => db.prepare(`SELECT id, name, kind, account_number FROM counterparties
+            WHERE company_id = ? AND kind <> 'own' AND account_number IS NOT NULL ORDER BY id`).all(company.id),
         // A new BYN current account; the sandbox lets the demo start it with some money.
         openAccount({ name, opening_balance_minor = 0 }) {
             const title = typeof name === 'string' ? name.trim() : '';

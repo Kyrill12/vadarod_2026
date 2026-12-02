@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { orchestratorAgent as chat } from '../src/agents.mjs';
 import { createBankApi } from '../src/bank-api.mjs';
 import { openBank } from '../src/bank.mjs';
-import { transcribe } from '../src/voice.mjs';
+import { transcribe, voiceStatus } from '../src/voice.mjs';
 
 process.env.FINPILOT_DB = join(mkdtempSync(join(tmpdir(), 'finpilot-chat-')), 'bank.sqlite');
 process.env.FINPILOT_PRIVATE_DEMO = '1';
@@ -274,6 +274,34 @@ test('model-selected missing fields use the same local clarification and never e
     const result = await ask('До 15 декабря.', 'model-clarification');
     assert.match(result.reply, /15 декабря/u);
     assert.equal(result.order, undefined);
+});
+
+test('local provider failure falls back to masked cloud text while voice stays local', async (t) => {
+    const saved = { ...process.env };
+    const settings = { FINPILOT_PRIVATE_DEMO: '0', FINPILOT_ALLOW_CLOUD_AI: '1', AIAI_API_KEY: 'test-key',
+        FINPILOT_LLM_URL: 'http://127.0.0.1:11434', FINPILOT_STT_URL: '' };
+    Object.assign(process.env, settings);
+    t.after(() => {
+        for (const key of Object.keys(settings)) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+    });
+    const calls = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        calls.push(url);
+        const prompt = JSON.parse(options.body).messages.at(-1).content;
+        assert.doesNotMatch(prompt, /Ритейл|SALE-1125|300\s*000/iu);
+        assert.match(prompt, /\[ДОКУМЕНТ\]/u);
+        if (url.startsWith('http://127.0.0.1:11434')) return new Response(null, { status: 503 });
+        return Response.json({ choices: [{ message: { content: '{"action":"clarify_read","slot":"document","query":""}' } }] });
+    });
+    const audit = [];
+    const result = await chat.answer(client, 'acc_main', 'Разберись с «Демо Ритейл» sale-1125 на 300 000 BYN.', { log: (event) => audit.push(event) });
+    assert.match(result.reply, /номер/u);
+    assert.deepEqual(calls, ['http://127.0.0.1:11434/v1/chat/completions', 'https://api.aiai.by/v1/chat/completions']);
+    assert.deepEqual(audit.filter(({ type }) => type === 'ai_request').map(({ left_server }) => left_server), [false, true]);
+    assert.equal((await voiceStatus()).enabled, false);
 });
 
 test('weekly receivables, largest in the list and its delay stay linked', async () => {

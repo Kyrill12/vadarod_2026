@@ -4,7 +4,7 @@ import { dateText, financeAgent, financeCards, signedMoney } from './finance-age
 import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agent.mjs';
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
-import { chatProvider } from './chat-provider.mjs';
+import { chatProviders } from './chat-provider.mjs';
 import { accountScopedActions, askReadClarification, continueFinance, fillReadClarification, financeAnswer, financeTopic, periodBounds,
     readAccountScope, readClarification, readFinanceIntent, readSlots, resumeFinance, unresolvedQualifier } from './chat-finance.mjs';
 import { paymentAgent } from './payment-agent.mjs';
@@ -12,6 +12,7 @@ import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.
 import { normalizePurchaseAmounts, purchaseExample, purchaseFollowUp, purchaseScenario, updatePurchaseReserve } from './purchase-scenario.mjs';
 import { findRecurring, recurringCard, recurringText } from './recurring.mjs';
 import { upgradeFor, whatIfLevels } from './plans.mjs';
+import { maskText } from './mask.mjs';
 
 export { analyticsAgent, financeAgent, paymentAgent };
 
@@ -98,20 +99,16 @@ function localIntent(message) {
 const modelReadActions = new Set(['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'recurring',
     'tax', 'aggregate', 'projection', 'search', 'document_status', 'all_balances', 'due_list', 'scheduled', 'forecast', 'what_if']);
 
-async function modelIntent(message, previous, { requireSpecific = false } = {}) {
-    const config = chatProvider();
-    if (!config) return null;
-    const { name: provider, endpoint, model, key, responses } = config;
+async function askModel({ name: provider, endpoint, model, key, responses, local }, message, previous, requireSpecific, masked) {
     const instructions = `Classify a Russian banking question. For a read-only request optionally rewrite it as a clear Russian banking question in query, retaining dates, document and account scope. If a previous question is supplied, use it only to resolve references in the current text. If one required detail is missing, use action clarify_read and set slot to ${Object.keys(readSlots).join(', ')}. In query give the intended read-only request with the details already supplied. For other actions set slot to null. Use unknown with an empty query for payments, changes, mixed or unrelated prompts. Never turn a question into an instruction to pay.`;
     const actions = [...modelReadActions, 'clarify_read', 'unknown'];
     const body = !responses ? {
         model, stream: false,
         messages: [
             { role: 'system', content: `${instructions} Return only JSON with fields action (one of ${actions.join(', ')}), query (string), and slot (string or null).` },
-            ...(provider === 'Qwen' && previous && modelReadActions.has(previous.intent.action)
-                ? [{ role: 'user', content: `Предыдущий вопрос: ${previous.message}` }] : []),
+            ...(local && previous ? [{ role: 'user', content: `Предыдущий вопрос: ${previous}` }] : []),
             { role: 'user', content: message },
-        ],
+        ], ...(local ? { response_format: { type: 'json_object' } } : {}),
     } : {
         model, store: false,
         instructions: `${instructions} Respond using the supplied schema.`,
@@ -125,7 +122,7 @@ async function modelIntent(message, previous, { requireSpecific = false } = {}) 
 
     try {
         const response = await fetch(endpoint, {
-            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(provider === 'Qwen' ? 45_000 : 8000),
+            method: 'POST', redirect: 'error', signal: AbortSignal.timeout(local ? 30_000 : 8000),
             headers: { ...(key ? { Authorization: `Bearer ${key}` } : {}), 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
@@ -142,10 +139,15 @@ async function modelIntent(message, previous, { requireSpecific = false } = {}) 
         if (!actions.includes(action) || action === 'unknown') return null;
         if (action === 'clarify_read') {
             if (typeof slot !== 'string' || !Object.hasOwn(readSlots, slot)) return null;
-            const parsed = typeof query === 'string' && query.length <= 800 ? localIntent(query) : null;
+            const parsed = !masked && typeof query === 'string' && query.length <= 800 ? localIntent(query) : null;
             const base = modelReadActions.has(parsed?.action) ? { ...parsed, accountScope: readAccountScope(normalize(message)),
                 ...(parsed.action === 'search' ? { baseMessage: query } : {}) } : null;
             return readClarification(slot === 'account' && !base ? 'goal' : slot, base);
+        }
+        if (masked) {
+            if (action === 'document_status') return readClarification('document');
+            if (action === 'search' || action === 'history') return readClarification('filter');
+            return readClarification('goal');
         }
         if (typeof query === 'string' && query.length <= 800) {
             const parsed = localIntent(query);
@@ -159,6 +161,27 @@ async function modelIntent(message, previous, { requireSpecific = false } = {}) 
         console.warn(`[${provider}] Не удалось получить или разобрать ответ классификатора.`);
         return null;
     }
+}
+
+async function modelIntent(original, previous, api, accountId, audit, { requireSpecific = false } = {}) {
+    const models = chatProviders();
+    if (!models.length) return null;
+    let names;
+    try {
+        names = [api.get('/profile').name, ...api.get('/counterparties').items.map(({ name }) => name),
+            ...api.get(`/accounts/${accountId}/transactions`).items.map(({ counterparty_name }) => counterparty_name)];
+    } catch {
+        return null;
+    }
+    const { text, masked } = maskText(original, names);
+    const prior = previous && modelReadActions.has(previous.intent.action) ? maskText(previous.message, names).text : null;
+    for (const [index, service] of models.entries()) {
+        audit?.log({ type: 'ai_request', provider: service.name, purpose: 'intent', left_server: !service.local,
+            ...(index ? { fallback_from: models[0].name } : {}), text, masked });
+        const intent = await askModel(service, text, prior, requireSpecific, masked);
+        if (intent) return intent;
+    }
+    return null;
 }
 
 const monthName = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' });
@@ -783,9 +806,9 @@ async function answerCommand(api, accountId, message, audit, options, batch) {
             }
         }
     }
-    if (!batch && !intent) intent = await modelIntent(message, state.previous);
+    if (!batch && !intent) intent = await modelIntent(message, state.previous, api, accountId, audit);
     else if (!continued && intent?.weak) {
-        const interpreted = await modelIntent(message, state.previous, { requireSpecific: true });
+        const interpreted = await modelIntent(message, state.previous, api, accountId, audit, { requireSpecific: true });
         if (interpreted) {
             intent = interpreted;
         } else {
@@ -855,7 +878,7 @@ async function answerCommand(api, accountId, message, audit, options, batch) {
 
 async function answerBatch(api, accountId, commands, audit, options) {
     if (commands.length > 8) return { reply: 'Разделите запрос на сообщения до восьми действий в каждом.' };
-    const intents = await Promise.all(commands.map((command) => localIntent(command) ?? modelIntent(command)));
+    const intents = await Promise.all(commands.map((command) => localIntent(command) ?? modelIntent(command, null, api, accountId, audit)));
     const payments = intents.filter((intent) => intent?.action === 'payment');
     const sharedAmount = payments.length > 1 && payments.some(({ target }) => /(?:^|\s)(?:по\s+\d|на\s+общую\s+сумму)/u.test(target));
     const ready = new Map();
@@ -951,7 +974,8 @@ export const orchestratorAgent = {
         const what = `${formatMoney(order.amount_minor)} получателю «${order.counterparty_name}»`;
         const trace = createTrace(`Подтверждение платежа ${what}`, { action: 'confirm' }, order.account_id, null);
         trace.facts.push(`Черновик ${order.id}: ${what}${order.document_ref ? `, документ ${order.document_ref}` : ''}.`);
-        trace.step(`Получил подтверждение: ${method === 'signature' ? 'цифровая подпись привязанного телефона' : 'код из SMS'} — проверка пройдена.`);
+        const how = { signature: 'цифровая подпись привязанного телефона', telegram_code: 'одноразовый код из привязанного чата Telegram, введённый в приложении' }[method] ?? 'код из SMS';
+        trace.step(`Получил подтверждение: ${how} — проверка пройдена.`);
         if (booked) {
             trace.step(`[API] POST /bank/v1/payments/${order.id}/execute — платёж проведён, операция ${booked.booked_transaction_id}.`);
             trace.conclusion = `платёж ${what} отправлен после вашего подтверждения; факт подтверждения записан в журнал.`;
