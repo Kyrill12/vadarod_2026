@@ -1,6 +1,5 @@
 import { createServer } from 'node:http';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -111,15 +110,10 @@ const telegram = telegramToken ? createTelegram({
     scheduledOrders: (accountId) => autopay.scheduledOrders(accountId),
     checkActive: () => tariffs.checkActive(),
 }) : null;
-const assets = new Map([
-    ['/', ['index.html', 'text/html; charset=utf-8']],
-    ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
-    ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
-    ['/money.js', ['money.js', 'text/javascript; charset=utf-8']],
-    ['/calendar.js', ['calendar.js', 'text/javascript; charset=utf-8']],
-    ['/reminders.js', ['reminders.js', 'text/javascript; charset=utf-8']],
-    ['/notification-worker.js', ['notification-worker.js', 'text/javascript; charset=utf-8']],
-]);
+// The product is the mobile app; the old web version in public/ is no longer served, the server address says where to go.
+const homePage = `<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>ФинПилот</title></head>
+<body><h1>ФинПилот</h1><p>Сервер работает. ФинПилот — мобильное приложение: откройте его на телефоне через Expo Go или в симуляторе.</p></body></html>`;
 const headers = {
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
@@ -188,9 +182,8 @@ const server = createServer(async (request, response) => {
             return;
         }
         if (request.method === 'POST' && paidActions.test(pathname)) tariffs.checkActive();
-        if (request.method === 'GET' && assets.has(pathname)) {
-            const [file, type] = assets.get(pathname);
-            send(response, 200, await readFile(new URL(`../public/${file}`, import.meta.url)), type);
+        if (request.method === 'GET' && pathname === '/') {
+            send(response, 200, homePage, 'text/html; charset=utf-8');
         } else if (request.method === 'GET' && pathname === '/api/reminders') {
             send(response, 200, { publicKey: bank.push.keys.publicKey,
                 events: listReminders(bank).map((event) => ({ ...event, notification: notificationPayload(event) })) });
