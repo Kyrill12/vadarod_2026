@@ -9,10 +9,17 @@ import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
 import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
 import { findRecurring, recurringCard, recurringText } from './recurring.mjs';
+import { upgradeFor, whatIfLevels } from './plans.mjs';
 
 export { analyticsAgent, financeAgent, paymentAgent };
 
 const normalize = (text) => text.toLowerCase().replaceAll('ё', 'е').trim();
+const daysBefore = (date, days) => new Date(Date.parse(`${date}T00:00:00Z`) - days * 86_400_000).toISOString().slice(0, 10);
+
+// The sandbox has one client, so the plan of the request being answered applies to the whole module; null lifts every limit.
+let activePlan = null;
+const actionsText = (count) => `${count} ${[2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'действия' : 'действий'}`;
+const toPlans = (next) => ({ label: next ? `Тариф ${next.name}` : 'Тарифы', open: 'plans' });
 const documentNumbers = (text) => text.match(/[a-z0-9]+(?:-[a-z0-9]+)+/g) ?? [];
 
 const amountPattern = /(?:^|\s)(\d{1,3}(?:[   ]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*(тысяч[а-я]*|тыс\.?|byn|br|(?:белорусск[а-я]*\s+|бел\.\s*)?руб(?:л[а-я]*)?)(?=$|[\s.,!?])/u;
@@ -332,7 +339,21 @@ function forecast(data, trace) {
 }
 
 function whatIf(data, text, trace) {
-    const result = purchaseScenario(data, text, trace, reserveMinor);
+    if (activePlan && !activePlan.what_if) {
+        const next = upgradeFor(activePlan, (plan) => plan.what_if);
+        trace.reason = `прогноз «Что если» не входит в тариф ${activePlan.name}.`;
+        return { reply: `Прогноз «Что если» доступен с тарифа ${next.name}. На тарифе ${activePlan.name} могу показать баланс, `
+            + 'свободные деньги и хватит ли денег до конца месяца.', card: { choices: [toPlans(next)] } };
+    }
+    const level = activePlan ? whatIfLevels[activePlan.what_if] : whatIfLevels.full;
+    const result = purchaseScenario(data, text, trace, reserveMinor, level);
+    if (level < whatIfLevels.full && result.card?.items) {
+        const next = upgradeFor(activePlan, (plan) => whatIfLevels[plan.what_if] > level);
+        result.card.notes = [...(result.card.notes ?? []), { tone: 'info', text: level === whatIfLevels.basic
+            ? `На тарифе ${next.name} — свой резерв, вариант «купить после поступления» и проверка на задержку поступлений.`
+            : `На тарифе ${next.name} — проверка на задержку поступлений и полный прогноз.` }];
+        result.card.choices = [...(result.card.choices ?? []), toPlans(next)];
+    }
     if (!trace.conclusion) {
         trace.reason = result.reply;
         trace.pending = { kind: 'what_if' };
@@ -357,7 +378,19 @@ function search(data, message, trace) {
         return { reply: 'Уточните, что искать: контрагента («Демо Снабжение»), категорию («аренда»), период («за октябрь»), дату («5 ноября»), ' +
             'сумму («95 000 BYN») или номер документа («RENT-10»).' };
     }
-    const statement = findTransactions(trace, data, query);
+    const everything = findTransactions(trace, data, query);
+    // The plan sets how far back the assistant looks.
+    const cutoff = activePlan?.search_days ? daysBefore(data.company.business_date, activePlan.search_days) : null;
+    const statement = cutoff ? everything.filter(({ booking_date }) => booking_date >= cutoff) : everything;
+    const older = everything.length - statement.length;
+    const deeper = older ? upgradeFor(activePlan, (plan) => plan.search_days === null || plan.search_days > activePlan.search_days) : null;
+    if (older) trace.step(`Тариф ${activePlan.name}: поиск за ${activePlan.search_days} дн. (с ${dateText(cutoff)}), старых операций пропущено: ${older}.`);
+    if (older && !statement.length) {
+        trace.reason = `подходящие операции старше ${activePlan.search_days} дней, а глубже тариф ${activePlan.name} не ищет.`;
+        return { reply: `За последние ${activePlan.search_days} дней (с ${dateText(cutoff)}) таких операций нет. `
+            + `Более старых подходящих операций: ${older}. Поиск глубже — на тарифе ${deeper.name}`
+            + `${deeper.search_days === null ? ' (вся история)' : ` (${deeper.search_days} дней)`}.`, card: { choices: [toPlans(deeper)] } };
+    }
     // "Последний платёж" with nothing else means a payment to someone, not the bank's own fee.
     const bare = !query.counterparties.length && !query.category && !query.day && !query.amountMinor && !query.documentRef;
     const toSomeone = bare ? statement.filter(({ counterparty_id }) => counterparty_id) : statement;
@@ -384,6 +417,10 @@ function search(data, message, trace) {
         !query.amountMinor && { label: 'По сумме', prompt: `Найди ${noun} на ${formatMoney(Math.abs(first.amount_minor))}` },
         !query.documentRef && first.document_ref && { label: 'По номеру документа', prompt: `Найди ${noun} ${first.document_ref}` },
     ].filter(Boolean);
+    if (older) {
+        card.notes.push({ tone: 'info', text: `Поиск за ${activePlan.search_days} дней. Ещё ${older} операц. старше ${dateText(cutoff)} — на тарифе ${deeper.name}.` });
+        card.choices.push(toPlans(deeper));
+    }
     return {
         reply: [head, ...(query.latestOnly ? [] : shown.map((entry) => `• ${searchAgent.line(entry)}`)),
             `Источник: выписка по счёту «${account.name}», проведённые операции; условия: ${describeQuery(query)}`].join('\n'),
@@ -732,9 +769,28 @@ async function answerBatch(api, accountId, commands, audit) {
     return { reply: [lead, ...results.map(({ reply }) => reply)].filter(Boolean).join('\n\n'), lead, results };
 }
 
+// "Почему?", the audit log and the demo fault switch are about the agent itself, not new work for it.
+const serviceActions = new Set(['why', 'audit', 'fault_on', 'fault_off']);
+
 export const orchestratorAgent = {
-    async answer(api, accountId, message, audit) {
+    // Such messages are free on every plan: explaining an answer is part of the answer.
+    isService(message) {
+        return splitCommands(normalize(message)).length === 1 && serviceActions.has(localIntent(message)?.action);
+    },
+    async answer(api, accountId, message, audit, plan = null) {
+        activePlan = plan;
         const commands = splitCommands(normalize(message));
+        if (plan && commands.length > plan.multi_actions) {
+            const next = upgradeFor(plan, (entry) => entry.multi_actions >= commands.length);
+            const first = upgradeFor(plan, (entry) => entry.multi_actions > 1);
+            const reply = plan.multi_actions === 1
+                ? `Несколько действий в одном сообщении доступны с тарифа ${first.name} (до ${first.multi_actions})`
+                    + `${next && next !== first ? `, а ${actionsText(commands.length)} за раз — с ${next.name}` : ''}. Пока напишите их по одному.`
+                : `В сообщении ${actionsText(commands.length)}, а на тарифе ${plan.name} — до ${plan.multi_actions} за раз. `
+                    + (next ? `Разделите их или перейдите на ${next.name}: до ${next.multi_actions}.` : 'Разделите их на несколько сообщений.');
+            audit?.log({ type: 'plan_limit', account_id: accountId, plan: plan.id, feature: 'multi_actions', actions: commands.length });
+            return { reply, card: { lead: reply, choices: next ? [toPlans(next)] : [] } };
+        }
         return commands.length > 1 ? answerBatch(api, accountId, commands, audit) : answerCommand(api, accountId, message, audit);
     },
     // A confirmation happens outside the chat, but "почему?" afterwards must cover it too.

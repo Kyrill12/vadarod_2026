@@ -1,10 +1,17 @@
 import { categories, dateLabel, formatMoney, unpaid } from '../format';
+import { StyleSheet, View } from 'react-native';
 import { Button, Card, Empty, OrderCard, Row } from '../ui';
 
-export default function Payments({ data, onAsk, onOrderAction }) {
+export default function Payments({ data, onAsk, onOrderAction, onSheet }) {
     const bills = data.bills.filter(unpaid);
     return (
         <>
+            <Card title="Новый платёж">
+                <View style={styles.actions}>
+                    <Button title="Перевод по номеру счёта" onPress={() => onSheet('transfer')} />
+                    <Button title="Добавить счёт к оплате" kind="secondary" onPress={() => onSheet('bill')} />
+                </View>
+            </Card>
             <Card title="Счета к оплате">
                 {bills.length ? bills.map((bill) => (
                     <Row key={bill.id} icon="file-text" title={categories[bill.category] ?? bill.counterparty_name}
@@ -22,3 +29,5 @@ export default function Payments({ data, onAsk, onOrderAction }) {
         </>
     );
 }
+
+const styles = StyleSheet.create({ actions: { gap: 8 } });

@@ -46,6 +46,9 @@ export function createBankApi(bank) {
     const routes = [
         ['GET', /^\/profile$/, () => bank.company],
         ['GET', /^\/accounts$/, () => list(snapshot('acc_main').accounts)],
+        ['POST', /^\/accounts$/, (_, __, body) => [201, bank.openAccount(body ?? {})]],
+        ['GET', /^\/accounts\/(?<id>[\w-]+)\/transactions\/(?<transaction>[\w-]+)$/, ({ id, transaction }) => bank.transaction(id, transaction)],
+        ['POST', /^\/accounts\/(?<id>[\w-]+)\/obligations$/, ({ id }, _, body) => [201, bank.addBill(id, body ?? {})]],
         ['GET', /^\/accounts\/(?<id>[\w-]+)\/balance$/, ({ id }) => {
             const account = bank.account(id);
             return { account_id: id, currency: 'BYN', as_of: bank.company.business_date, booked_minor: account.booked_balance_minor,
@@ -56,6 +59,8 @@ export function createBankApi(bank) {
         ['GET', /^\/accounts\/(?<id>[\w-]+)\/receivables$/, ({ id }) => list(snapshot(id).receivables)],
         ['GET', /^\/accounts\/(?<id>[\w-]+)\/payments$/, ({ id }) => list(snapshot(id).orders)],
         ['GET', /^\/counterparties$/, () => list(snapshot('acc_main').payees)],
+        // Resolves an account number to a payee; an unknown number needs the payee's name and is saved for next time.
+        ['POST', /^\/counterparties$/, (_, __, body) => bank.payee(body ?? {})],
         // Risk check without side effects: duplicates, first payment to a payee, insufficient funds.
         ['POST', /^\/payments\/check$/, (_, __, body) => bank.inspect(draftFrom(body))],
         ['POST', /^\/payments\/batch$/, (_, __, body) => {

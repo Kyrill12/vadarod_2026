@@ -34,7 +34,7 @@ const prompts = [
     ['Оплатить аренду', 'Оплати RENT-11'],
 ];
 
-export default function Assistant({ account, messages, pending, onSend, onOrderAction, onOpen }) {
+export default function Assistant({ account, messages, tariff, pending, onSend, onOrderAction, onOpen, onPlans }) {
     const styles = useStyles();
     const colors = useColors();
     const [text, setText] = useState('');
@@ -83,7 +83,13 @@ export default function Assistant({ account, messages, pending, onSend, onOrderA
                     <Feather name="send" size={20} color={colors.onLime} />
                 </Pressable>
             </View>
-            <Text style={styles.note}>Платежи проводятся в песочнице.</Text>
+            {tariff ? (
+                <Pressable onPress={onPlans} accessibilityRole="button" hitSlop={6}>
+                    <Text style={[styles.note, !tariff.remaining && { color: colors.error }]}>
+                        {tariff.plan.name}: осталось {tariff.remaining} из {tariff.limit} запросов на неделе
+                    </Text>
+                </Pressable>
+            ) : null}
         </View>
     );
 }
