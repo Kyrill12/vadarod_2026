@@ -6,8 +6,10 @@ const stem = (word) => word.slice(0, Math.max(4, word.length - 2));
 const commonWords = new Set(['демо', 'проект', 'условный', 'получатель', 'зарплатный']);
 const months = ['январ', 'феврал', 'март', 'апрел', 'ма[йея]', 'июн', 'июл', 'август', 'сентябр', 'октябр', 'ноябр', 'декабр'];
 const categoryWords = { rent: 'аренд', payroll: 'зарплат', supplies: 'поставщик|материал|фурнитур', logistics: 'логистик|доставк',
-    tax: 'налог', sales: 'выручк|продаж', fee: 'комисси|обслуживан' };
-const categoryNames = { rent: 'аренда', payroll: 'зарплата', supplies: 'поставщики', logistics: 'логистика', tax: 'налоги', sales: 'продажи', fee: 'комиссия банка' };
+    tax: 'налог', sales: 'выручк|продаж', fee: 'комисси|обслуживан', equipment: 'оборудован', interest: 'процент' };
+const categoryNames = { rent: 'аренда', payroll: 'зарплата', supplies: 'поставщики', logistics: 'логистика', tax: 'налоги',
+    sales: 'продажи', fee: 'комиссия банка', equipment: 'оборудование', interest: 'проценты' };
+export const searchCategory = (text) => Object.keys(categoryWords).find((key) => new RegExp(categoryWords[key], 'u').test(text)) ?? null;
 
 // An amount needs a currency word, so a date or a document number is never read as one.
 const amountPattern = /(?:^|\s)(\d{1,3}(?:[   ]\d{3})+|\d+)(?:[,.](\d{1,2}))?\s*(тысяч[а-я]*|тыс\.?|byn|br|руб[а-я]*)(?=$|[\s.,!?])/u;
@@ -47,7 +49,7 @@ export function searchQuery(data, message) {
     const counterparties = [...names].filter(([, name]) => normalize(name).split(/\s+/u)
         .some((word) => word.length >= 5 && !commonWords.has(word) && words.some((said) => said.startsWith(stem(word)))))
         .map(([id, name]) => ({ id, name }));
-    const category = Object.keys(categoryWords).find((key) => new RegExp(categoryWords[key], 'u').test(text)) ?? null;
+    const category = searchCategory(text);
     const monthIndex = months.findIndex((month) => new RegExp(`(?:за|в)\\s+${month}`, 'u').test(text));
     const year = data.company.business_date.slice(0, 4);
     const month = day ? null : monthIndex >= 0 ? `${year}-${String(monthIndex + 1).padStart(2, '0')}`
@@ -70,7 +72,7 @@ export function searchQuery(data, message) {
 }
 
 // Something to look for: without any of these the search would just dump the statement.
-export const hasClues = (query) => Boolean(query.counterparties.length || query.category || query.month || query.day
+export const hasClues = (query) => Boolean(query.counterparties.length || query.category || query.month || query.day || query.from
     || query.amountMinor || query.documentRef || query.direction);
 
 function previousMonth(date) {
@@ -89,7 +91,8 @@ export function describeQuery(query) {
         query.category ? `категория: ${categoryNames[query.category]}` : null,
         query.documentRef ? `документ: ${query.documentRef}` : null,
         query.amountMinor ? `сумма: ${formatMoney(query.amountMinor)}` : null,
-        query.day ? `дата: ${dateText(query.day)}` : query.month ? `период: ${monthLabel(query.month)}` : 'период: вся выписка',
+        query.from ? `период: с ${dateText(query.from)} по ${dateText(query.to)}`
+            : query.day ? `дата: ${dateText(query.day)}` : query.month ? `период: ${monthLabel(query.month)}` : 'период: вся выписка',
         query.direction ? (query.direction === 'in' ? 'только поступления' : 'только списания') : null,
     ].filter(Boolean).join('; ');
 }
@@ -102,6 +105,7 @@ export const searchAgent = {
             && (!query.category || entry.category === query.category)
             && (!query.month || (entry.booking_date ?? '').startsWith(query.month))
             && (!query.day || entry.booking_date === query.day)
+            && (!query.from || (entry.booking_date >= query.from && entry.booking_date <= query.to))
             && (!query.amountMinor || Math.abs(entry.amount_minor) === query.amountMinor)
             && (!query.documentRef || (entry.document_ref ?? '').toUpperCase() === query.documentRef)
             && (!query.direction || (query.direction === 'in' ? entry.amount_minor > 0 : entry.amount_minor < 0)));

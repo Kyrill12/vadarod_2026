@@ -55,7 +55,7 @@ async function resolveBase(path) {
 
 export async function api(path, options) {
     const voiceUpload = path === '/api/voice/transcribe';
-    const timeout = voiceUpload ? 25000 : 15000;
+    const timeout = voiceUpload ? 65_000 : path === '/api/chat' ? 50_000 : 15_000;
     if (hosted) {
         if (!configuredBase || !/^https:\/\/[a-z\d.-]+(?::\d+)?$/i.test(configuredBase)) {
             throw new Error('В сборке отсутствует HTTPS-адрес сервера ФинПилота.');

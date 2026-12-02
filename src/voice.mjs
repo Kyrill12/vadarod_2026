@@ -1,16 +1,13 @@
 import { BankError } from './bank.mjs';
-import { cloudAiAllowed } from './ai-privacy.mjs';
+import { voiceProvider } from './chat-provider.mjs';
 
 const maxUploadBytes = 1024 * 1024;
 const maxJsonBytes = 4 * Math.ceil(maxUploadBytes / 3) + 32;
 
-export function voiceKey() {
-    if (!cloudAiAllowed()) {
-        throw new BankError('В локальном режиме облачное распознавание отключено. Введите команду текстом.', 503);
-    }
-    const apiKey = process.env.AIAI_API_KEY?.trim();
-    if (!apiKey) throw new BankError('Для голосового ввода настройте AIAI_API_KEY на сервере.', 503);
-    return apiKey;
+export function voiceConfig() {
+    const provider = voiceProvider();
+    if (!provider) throw new BankError('Настройте локальный сервис Whisper или разрешите распознавание через AIAI.BY на сервере.', 503);
+    return provider;
 }
 
 async function recordingFile(request) {
@@ -63,7 +60,7 @@ export function audioSeconds(bytes) {
 
 // The plan's voice allowance is checked before the recording leaves the server and counted after it is recognised.
 export async function transcribe(request, allowance) {
-    const apiKey = voiceKey();
+    const provider = voiceConfig();
     allowance?.check();
     const file = await recordingFile(request);
     const bytes = Buffer.from(await file.arrayBuffer());
@@ -71,23 +68,24 @@ export async function transcribe(request, allowance) {
     const seconds = audioSeconds(bytes) ?? bytes.length / 16000;
     const body = new FormData();
     body.append('file', file, 'command.m4a');
-    body.append('model', 'gpt-4o-mini-transcribe');
+    body.append('model', provider.model);
+    body.append('language', 'ru');
     let message;
     try {
-        const result = await fetch('https://api.aiai.by/v1/audio/transcriptions', {
-            method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${apiKey}` },
-            body, signal: AbortSignal.timeout(12000),
+        const result = await fetch(provider.endpoint, {
+            method: 'POST', redirect: 'error', headers: provider.key ? { Authorization: `Bearer ${provider.key}` } : {},
+            body, signal: AbortSignal.timeout(provider.timeout),
         });
         if (!result.ok) {
-            console.warn(`[AIAI.BY] Ошибка распознавания речи: HTTP ${result.status}.`);
+            console.warn(`[${provider.name}] Ошибка распознавания речи: HTTP ${result.status}.`);
             throw new BankError('Сервис распознавания речи отклонил запрос.', 502);
         }
         message = (await result.json()).text?.trim();
     } catch (error) {
         if (error instanceof BankError) throw error;
         const timeout = error.name === 'TimeoutError';
-        console.warn(`[AIAI.BY] Распознавание речи: ${timeout ? 'тайм-аут' : 'ошибка ответа'}.`);
-        throw new BankError(timeout ? 'AIAI.BY не успел распознать запись. Попробуйте ещё раз.'
+        console.warn(`[${provider.name}] Распознавание речи: ${timeout ? 'тайм-аут' : 'ошибка ответа'}.`);
+        throw new BankError(timeout ? 'Сервис не успел распознать запись. Попробуйте ещё раз.'
             : 'Сервер ФинПилота не получил ответ от AIAI.BY.', 502);
     }
     if (!message || message.length > 800) throw new BankError('Не удалось разобрать короткую голосовую команду.');

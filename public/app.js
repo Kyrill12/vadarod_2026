@@ -262,6 +262,7 @@ function appendMessage(text, sender) {
     return message;
 }
 
+let conversationId = null;
 async function sendMessage(message) {
     if (pending || !message || !dashboard) return;
     pending = true;
@@ -271,9 +272,10 @@ async function sendMessage(message) {
     appendMessage(message, 'user');
     const waiting = appendMessage('Готовлю ответ…', 'assistant');
     try {
-        const { reply, order, card, lead, results } = await api('/api/chat', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, accountId: senderAccount }),
+        const { reply, order, card, lead, results, conversationId: updatedId } = await api('/api/chat', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ message, accountId: senderAccount, conversationId }),
         });
+        if (updatedId) conversationId = updatedId;
         const answers = results?.length ? [...(lead ? [{ reply: lead }] : []), ...results] : [{ reply, card, order }];
         for (const [index, answer] of answers.entries()) {
             const line = index ? appendMessage(answer.card?.lead ?? answer.reply, 'assistant') : waiting;

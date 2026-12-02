@@ -40,7 +40,7 @@ export const analyticsAgent = {
     },
     simulate(data, options) {
         const position = financeAgent.position(data);
-        const { purchaseMinor, reserveMinor = 0, endDate = position.period_end } = options;
+        const { purchaseMinor, reserveMinor = 0, endDate = position.period_end, purchaseBy = endDate } = options;
         const startDate = position.as_of;
         if (!Number.isSafeInteger(purchaseMinor) || purchaseMinor <= 0 ||
             !Number.isSafeInteger(reserveMinor) || reserveMinor < 0) {
@@ -66,13 +66,14 @@ export const analyticsAgent = {
         const todayWithoutReceipts = simulate(obligations, { ...purchase, date: startDate });
         const skip = simulate(scheduled);
         const withoutReceipts = simulate(obligations);
-        const receiptDates = [...new Set(receipts.map(({ date }) => date))].sort();
-        const afterReceipt = receiptDates.map((date) => simulate(scheduled, {
+        const receiptDates = [...new Set(receipts.map(({ date }) => date))].filter((date) => date <= purchaseBy).sort();
+        const receiptPlans = receiptDates.map((date) => simulate(scheduled, {
             ...purchase, date,
             requiredReceiptIds: receipts.filter((receipt) => receipt.date <= date).map(({ id }) => id),
-        })).find((plan) => plan.keepsReserve) ?? null;
+        }));
+        const afterReceipt = receiptPlans.find((plan) => plan.keepsReserve) ?? null;
         const preferredPlan = todayWithoutReceipts.keepsReserve ? 'buy_today' :
             afterReceipt ? 'buy_after_receipt' : skip.keepsReserve ? 'skip_purchase' : null;
-        return { today, todayWithoutReceipts, skip, withoutReceipts, afterReceipt, preferredPlan, reserveMinor };
+        return { today, todayWithoutReceipts, skip, withoutReceipts, afterReceipt, afterNextReceipt: receiptPlans[0], preferredPlan, reserveMinor };
     },
 };

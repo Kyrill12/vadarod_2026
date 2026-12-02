@@ -12,7 +12,7 @@ function median(values) {
 }
 const monthIndex = (date) => Number(date.slice(0, 4)) * 12 + Number(date.slice(5, 7));
 
-export function cashForecast(data, planned) {
+export function cashForecast(data, planned, { allDays = false, receiptDelays = new Map(), excludedReceiptIds = new Set() } = {}) {
     const position = financeAgent.position(data);
     const today = position.as_of;
     const start = time(today);
@@ -74,7 +74,9 @@ export function cashForecast(data, planned) {
             expected.setUTCDate(Math.max(expected.getUTCDate(), Math.min(typicalDay, lastDay)));
             date = dateKey(expected.getTime());
         }
-        add(date, item.amount_minor, 'Ожидаемые поступления');
+        const delay = receiptDelays.get(item.id);
+        if (delay) date = dateKey(time(date) + delay * dayMs);
+        if (!excludedReceiptIds.has(item.id)) add(date, item.amount_minor, 'Ожидаемые поступления');
         receiptMonths.add(`${item.counterparty_id}:${item.expected_date.slice(0, 7)}`);
         receiptMonths.add(`${item.counterparty_id}:${date.slice(0, 7)}`);
     }
@@ -156,7 +158,7 @@ export function cashForecast(data, planned) {
         }
         if (day.date === month.date) index++;
     }
-    const daily = [...days.values()].slice(0, 90);
+    const daily = [...days.values()].slice(0, allDays ? days.size : 90);
     const low = daily.reduce((min, day) => day.balance < min.balance ? day : min);
     return { months, daily, low };
 }

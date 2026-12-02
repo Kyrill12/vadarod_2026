@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -15,7 +15,7 @@ import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { privateDemoEnabled } from './ai-privacy.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
-import { transcribe, voiceKey } from './voice.mjs';
+import { transcribe, voiceConfig } from './voice.mjs';
 import { createPlans } from './plans.mjs';
 import { statementReport } from './report.mjs';
 
@@ -198,12 +198,12 @@ const server = createServer(async (request, response) => {
                 : plans.remove(accountId, key, suggestion.month);
             send(response, 200, { planned: plannedFor(data, list) });
         } else if (request.method === 'GET' && pathname === '/api/voice/status') {
-            voiceKey();
+            voiceConfig();
             send(response, 200, { enabled: true });
         } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
             send(response, 200, await transcribe(request, { check: tariffs.checkVoice, spend: tariffs.spendVoice }));
         } else if (request.method === 'POST' && pathname === '/api/chat') {
-            const { message, accountId } = await input(request) ?? {};
+            const { message, accountId, conversationId } = await input(request) ?? {};
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
@@ -214,8 +214,17 @@ const server = createServer(async (request, response) => {
                 send(response, 200, { ...tariffs.limitReply(spent), tariff: tariffs.status() });
                 return;
             }
-            const answer = await orchestratorAgent.answer(bankApi.client, accountId, message.trim(), audit, tariffs.plan());
-            send(response, 200, { ...answer, tariff: tariffs.status() });
+            const id = conversationId === undefined ? undefined
+                : typeof conversationId === 'string' && /^[a-f\d-]{36}$/u.test(conversationId) ? conversationId : randomUUID();
+            const answer = await orchestratorAgent.answer(bankApi.client, accountId, message.trim(), audit, tariffs.plan(), {
+                conversationId: id,
+                decorate(data) {
+                    data.orders = withSchedule(data);
+                    return plannedFor(data, plans.list(data.accountId));
+                },
+            });
+            const { clarification, ...result } = answer;
+            send(response, 200, { ...result, conversationId: id, tariff: tariffs.status() });
         } else if (request.method === 'GET' && pathname === '/api/report') {
             // Statement export, a Pro and Max feature: CSV that Excel opens as is.
             tariffs.checkReports();

@@ -49,6 +49,7 @@ function Main() {
     const [error, setError] = useState(null);
     const [refreshing, setRefreshing] = useState(false);
     const [messages, setMessages] = useState([greeting]);
+    const conversationId = useRef(null);
     const [pending, setPending] = useState(false);
     const [confirming, setConfirming] = useState(null);
     const [recurringOpen, setRecurringOpen] = useState(false);
@@ -111,7 +112,10 @@ function Main() {
         say('user', message);
         const waiting = say('assistant', 'Готовлю ответ…');
         try {
-            const { reply, order, card, lead, results, tariff } = await post('/api/chat', { message, accountId: data.accountId });
+            const { reply, order, card, lead, results, tariff, conversationId: updatedId } = await post('/api/chat', {
+                message, accountId: data.accountId, conversationId: conversationId.current,
+            });
+            if (updatedId) conversationId.current = updatedId;
             if (tariff) setData((current) => current && { ...current, tariff });
             if (results?.length) {
                 const answers = results.map((result, index) => ({
