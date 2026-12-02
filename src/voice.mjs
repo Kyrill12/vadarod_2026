@@ -3,10 +3,28 @@ import { BankError } from './bank.mjs';
 const maxUploadBytes = 1024 * 1024;
 const maxJsonBytes = 4 * Math.ceil(maxUploadBytes / 3) + 32;
 
-export function voiceKey() {
-    const apiKey = process.env.AIAI_API_KEY?.trim();
-    if (!apiKey) throw new BankError('Для голосового ввода настройте AIAI_API_KEY на сервере.', 503);
-    return apiKey;
+// A recording cannot be masked like text, so voice works only through the local faster-whisper server
+// (scripts/whisper-server.py, FINPILOT_STT_URL) and never goes to a cloud model.
+// Without it the app shows that voice input is under maintenance and offers to type.
+export const voiceMaintenance = 'Голосовой ввод временно недоступен: ведутся технические работы. Напишите запрос текстом.';
+const maintenance = () => Object.assign(new BankError(voiceMaintenance, 503), { code: 'VOICE_MAINTENANCE' });
+
+function whisperUrl() {
+    return process.env.FINPILOT_STT_URL?.trim().replace(/\/+$/, '') || null;
+}
+
+// Whether the local recognition server answers right now.
+export async function voiceStatus() {
+    const url = whisperUrl();
+    if (!url) return { enabled: false, message: voiceMaintenance };
+    try {
+        const response = await fetch(`${url}/health`, { signal: AbortSignal.timeout(2000) });
+        if (response.ok) return { enabled: true, local: true };
+    } catch {
+        // Not running or not reachable: the same maintenance message.
+    }
+    console.warn('[Whisper] Локальное распознавание речи не отвечает: голосовой ввод отключён.');
+    return { enabled: false, message: voiceMaintenance };
 }
 
 async function recordingFile(request) {
@@ -59,7 +77,8 @@ export function audioSeconds(bytes) {
 
 // The plan's voice allowance is checked before the recording leaves the server and counted after it is recognised.
 export async function transcribe(request, allowance) {
-    const apiKey = voiceKey();
+    const url = whisperUrl();
+    if (!url) throw maintenance();
     allowance?.check();
     const file = await recordingFile(request);
     const bytes = Buffer.from(await file.arrayBuffer());
@@ -67,26 +86,24 @@ export async function transcribe(request, allowance) {
     const seconds = audioSeconds(bytes) ?? bytes.length / 16000;
     const body = new FormData();
     body.append('file', file, 'command.m4a');
-    body.append('model', 'gpt-4o-mini-transcribe');
+    body.append('model', process.env.FINPILOT_STT_MODEL?.trim() || 'small');
     let message;
     try {
-        const result = await fetch('https://api.aiai.by/v1/audio/transcriptions', {
-            method: 'POST', headers: { Authorization: `Bearer ${apiKey}` },
-            body, signal: AbortSignal.timeout(12000),
-        });
+        // A local model on a laptop processor needs a few seconds, more on the first recording.
+        const result = await fetch(`${url}/v1/audio/transcriptions`, { method: 'POST', body, signal: AbortSignal.timeout(30000) });
         if (!result.ok) {
-            console.warn(`[AIAI.BY] Ошибка распознавания речи: HTTP ${result.status}.`);
-            throw new BankError('Сервис распознавания речи отклонил запрос.', 502);
+            console.warn(`[Whisper] Ошибка распознавания речи: HTTP ${result.status}.`);
+            throw new BankError('Не удалось распознать запись. Попробуйте ещё раз или напишите запрос текстом.', 502);
         }
         message = (await result.json()).text?.trim();
     } catch (error) {
         if (error instanceof BankError) throw error;
         const timeout = error.name === 'TimeoutError';
-        console.warn(`[AIAI.BY] Распознавание речи: ${timeout ? 'тайм-аут' : 'ошибка ответа'}.`);
-        throw new BankError(timeout ? 'AIAI.BY не успел распознать запись. Попробуйте ещё раз.'
-            : 'Сервер ФинПилота не получил ответ от AIAI.BY.', 502);
+        console.warn(`[Whisper] Распознавание речи: ${timeout ? 'тайм-аут' : 'сервер не отвечает'}.`);
+        if (!timeout) throw maintenance();
+        throw new BankError('Распознавание речи не успело обработать запись. Попробуйте ещё раз.', 504);
     }
     if (!message || message.length > 800) throw new BankError('Не удалось разобрать короткую голосовую команду.');
     allowance?.spend(seconds);
-    return { message, seconds: Math.round(seconds) };
+    return { message, seconds: Math.round(seconds), service: 'Whisper' };
 }

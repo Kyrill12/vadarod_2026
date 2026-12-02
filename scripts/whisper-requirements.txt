@@ -1,0 +1,4 @@
+faster-whisper>=1.2
+# On Windows ctranslate2 4.6.3 and newer crash while loading the model; 4.6.0 works and still imports pkg_resources.
+ctranslate2==4.6.0; sys_platform == "win32"
+setuptools<81; sys_platform == "win32"

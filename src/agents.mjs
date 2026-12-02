@@ -9,6 +9,7 @@ import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.
 import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
 import { findRecurring, recurringCard, recurringText } from './recurring.mjs';
 import { upgradeFor, whatIfLevels } from './plans.mjs';
+import { maskText } from './mask.mjs';
 
 export { analyticsAgent, financeAgent, paymentAgent };
 
@@ -82,52 +83,121 @@ function localIntent(message) {
     return null;
 }
 
-async function modelIntent(message) {
-    const aiaiKey = process.env.AIAI_API_KEY?.trim();
-    const apiKey = aiaiKey || process.env.OPENAI_API_KEY?.trim();
-    if (!apiKey) return null;
+// The client's company and counterparty names, masked in what goes to the model.
+function privateNames(api, accountId) {
+    try {
+        return [api.get('/profile').name, ...api.get('/counterparties').items.map(({ name }) => name),
+            ...api.get(`/accounts/${accountId}/transactions`).items.map(({ counterparty_name: name }) => name)].filter(Boolean);
+    } catch {
+        // With the bank down the patterns alone still mask names with a legal form, quotes and all numbers.
+        return [];
+    }
+}
 
-    const instructions = 'Classify a Russian banking question. Never infer a payment request. Use unknown for any payment, forecast, mixed, ambiguous or unrelated prompt.';
-    const actions = ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'recurring', 'unknown'];
-    const provider = aiaiKey ? 'AIAI.BY' : 'OpenAI';
-    const endpoint = aiaiKey ? 'https://api.aiai.by/v1/chat/completions' : 'https://api.openai.com/v1/responses';
-    const body = aiaiKey ? {
-        model: process.env.AIAI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+// Intent models in the order they are tried. FINPILOT_LLM_URL points to a local OpenAI-compatible server
+// (Ollama with Qwen), and then the question never leaves the computer. A cloud model with a key is the reserve:
+// it gets the question only when the local one is not set or does not answer, and always masked.
+function intentModels() {
+    const models = [];
+    const local = process.env.FINPILOT_LLM_URL?.trim().replace(/\/+$/, '');
+    if (local) {
+        models.push({ provider: 'Ollama', chat: true, local: true, endpoint: `${local}/v1/chat/completions`,
+            model: process.env.FINPILOT_LLM_MODEL?.trim() || 'qwen2.5:3b' });
+    }
+    const aiaiKey = process.env.AIAI_API_KEY?.trim();
+    const openaiKey = process.env.OPENAI_API_KEY?.trim();
+    if (aiaiKey) {
+        models.push({ provider: 'AIAI.BY', chat: true, apiKey: aiaiKey, endpoint: 'https://api.aiai.by/v1/chat/completions',
+            model: process.env.AIAI_MODEL?.trim() || 'gemini-3.5-flash-lite' });
+    } else if (openaiKey) {
+        models.push({ provider: 'OpenAI', chat: false, apiKey: openaiKey, endpoint: 'https://api.openai.com/v1/responses',
+            model: process.env.OPENAI_MODEL || 'gpt-6.2-sol' });
+    }
+    return models;
+}
+
+const intentActions = {
+    balance: 'balance or available money on the account',
+    free: 'how much can be spent freely',
+    history: 'past operations: what was paid or received, to whom, when',
+    receivables: 'who owes us, expected incoming payments',
+    summary: 'totals of income and expenses for a period',
+    bills: 'unpaid bills and obligations still to be paid',
+    recurring: 'regular monthly payments, subscriptions, payment calendar',
+    unknown: 'anything else',
+};
+// Examples for the model, phrased unlike the local rules so they teach what the rules miss.
+const intentExamples = [
+    ['кому мы отправляли деньги в октябре', 'history'],
+    ['[КОНТРАГЕНТ] перечислил нам оплату?', 'history'],
+    ['какие счета ещё висят неоплаченными', 'bills'],
+    ['что нужно будет заплатить до конца месяца', 'bills'],
+    ['от кого ждём денег', 'receivables'],
+    ['сколько сейчас на счёте', 'balance'],
+].map(([question, action]) => `"${question}" → ${action}`).join('; ');
+
+const intentInstructions = 'Classify a Russian banking question. Never infer a payment request. Use unknown for any payment, forecast, mixed, ambiguous or unrelated prompt.';
+// Small local models choose better when each action is explained.
+const intentMeanings = Object.entries(intentActions).map(([action, meaning]) => `${action}: ${meaning}`).join('; ');
+
+// One model's answer: an action, or null when the model did not answer or answered something unusable.
+async function askModel(service, message) {
+    const actions = Object.keys(intentActions);
+    const body = service.chat ? {
+        model: service.model, temperature: 0,
         messages: [
-            { role: 'system', content: `${instructions} Return only a JSON object with an action field set to one of: ${actions.join(', ')}.` },
+            { role: 'system', content: `${intentInstructions} Actions — ${intentMeanings}. Examples: ${intentExamples}. Return only a JSON object with an action field set to one of: ${actions.join(', ')}.` },
             { role: 'user', content: message },
         ],
+        ...(service.local ? { response_format: { type: 'json_object' } } : {}),
     } : {
-        model: process.env.OPENAI_MODEL || 'gpt-6.2-sol', store: false,
-        instructions: `${instructions} Respond using the supplied schema.`,
+        model: service.model, store: false,
+        instructions: `${intentInstructions} Respond using the supplied schema.`,
         input: message,
         text: { format: { type: 'json_schema', name: 'chat_intent', strict: true, schema: {
             type: 'object', additionalProperties: false, required: ['action'],
             properties: { action: { type: 'string', enum: actions } },
         } } },
     };
-
     try {
-        const response = await fetch(endpoint, {
-            method: 'POST', signal: AbortSignal.timeout(8000),
-            headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+        // A local model may first need to load into memory, so it gets more time.
+        const response = await fetch(service.endpoint, {
+            method: 'POST', signal: AbortSignal.timeout(service.local ? 30000 : 8000),
+            headers: { ...(service.apiKey ? { Authorization: `Bearer ${service.apiKey}` } : {}), 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
         if (!response.ok) {
-            console.warn(`[${provider}] Ошибка классификации: HTTP ${response.status}.`);
+            console.warn(`[${service.provider}] Ошибка классификации: HTTP ${response.status}.`);
             return null;
         }
         const result = await response.json();
-        const output = aiaiKey ? result.choices?.[0]?.message?.content :
+        const output = service.chat ? result.choices?.[0]?.message?.content :
             result.output?.flatMap((item) => item.content ?? []).find((item) => item.type === 'output_text')?.text;
         if (typeof output !== 'string') return null;
         const json = output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
         const action = JSON.parse(json)?.action;
-        return actions.includes(action) ? { action } : null;
+        return actions.includes(action) ? action : null;
     } catch {
-        console.warn(`[${provider}] Не удалось получить или разобрать ответ классификатора.`);
+        console.warn(`[${service.provider}] ${service.local ? 'Локальная модель не отвечает.' : 'Не удалось получить или разобрать ответ классификатора.'}`);
         return null;
     }
+}
+
+// The question is masked before any model sees it, so the reserve cloud model never gets names, numbers or requisites.
+// What was sent, where, and whether it left the computer goes to the audit log.
+async function modelIntent(original, api, accountId, audit) {
+    const models = intentModels();
+    if (!models.length) return null;
+    const { text: message, masked } = maskText(original, privateNames(api, accountId));
+    for (const [index, service] of models.entries()) {
+        const fallback = index > 0;
+        if (fallback) console.warn(`[${service.provider}] Резерв: обезличенный вопрос отправлен во внешнюю модель.`);
+        audit?.log({ type: 'ai_request', provider: service.provider, purpose: 'intent', left_server: !service.local,
+            ...(fallback ? { fallback_from: models[0].provider } : {}), text: message, masked });
+        const action = await askModel(service, message);
+        if (action) return { action };
+    }
+    return null;
 }
 
 const monthName = new Intl.DateTimeFormat('ru-RU', { month: 'long', timeZone: 'UTC' });
@@ -659,7 +729,7 @@ async function answerCommand(api, accountId, message, audit, batch) {
             question = `${pending.question} → ${message}`;
         }
     }
-    if (!batch) intent ??= await modelIntent(message);
+    if (!batch) intent ??= await modelIntent(message, api, accountId, audit);
     const trace = createTrace(question, intent, accountId, audit, api);
     if (batch) trace.deferPayments = true;
     if (joined) trace.step(`Понял «${message}» как ответ на мой вопрос к запросу «${pending.question}» и объединил их.`);
@@ -707,7 +777,7 @@ async function answerCommand(api, accountId, message, audit, batch) {
 
 async function answerBatch(api, accountId, commands, audit) {
     if (commands.length > 8) return { reply: 'Разделите запрос на сообщения до восьми действий в каждом.' };
-    const intents = await Promise.all(commands.map((command) => localIntent(command) ?? modelIntent(command)));
+    const intents = await Promise.all(commands.map((command) => localIntent(command) ?? modelIntent(command, api, accountId, audit)));
     const payments = intents.filter((intent) => intent?.action === 'payment');
     const sharedAmount = payments.length > 1 && payments.some(({ target }) => /(?:^|\s)(?:по\s+\d|на\s+общую\s+сумму)/u.test(target));
     const ready = new Map();

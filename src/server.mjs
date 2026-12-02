@@ -12,7 +12,7 @@ import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
-import { transcribe, voiceKey } from './voice.mjs';
+import { transcribe, voiceStatus } from './voice.mjs';
 import { createPlans } from './plans.mjs';
 import { statementReport } from './report.mjs';
 
@@ -167,10 +167,13 @@ const server = createServer(async (request, response) => {
                 : plans.remove(accountId, key, suggestion.month);
             send(response, 200, { planned: plannedFor(data, list) });
         } else if (request.method === 'GET' && pathname === '/api/voice/status') {
-            voiceKey();
-            send(response, 200, { enabled: true });
+            // Answers 200 either way: the app shows the maintenance message instead of a connection error.
+            send(response, 200, await voiceStatus());
         } else if (request.method === 'POST' && pathname === '/api/voice/transcribe') {
-            send(response, 200, await transcribe(request, { check: tariffs.checkVoice, spend: tariffs.spendVoice }));
+            const result = await transcribe(request, { check: tariffs.checkVoice, spend: tariffs.spendVoice });
+            // Recordings are recognised only by the local model, so the audio stays on this computer.
+            audit.log({ type: 'voice_recognized', service: result.service, audio_left_server: false, seconds: result.seconds });
+            send(response, 200, result);
         } else if (request.method === 'POST' && pathname === '/api/chat') {
             const { message, accountId } = await input(request) ?? {};
             if (typeof message !== 'string' || !message.trim() || message.length > 800 || typeof accountId !== 'string') {
