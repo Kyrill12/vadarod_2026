@@ -12,8 +12,13 @@ const attempts = 3;
 const demoPhone = '+375 (29) •••-••-17';
 const digest = (code) => createHash('sha256').update(code).digest();
 
+// FINPILOT_SMS_PREVIEW=0 keeps the code off the network: anyone who can reach the server (a shared Wi-Fi in LAN mode)
+// would otherwise read it from the response. The code is then only in the server terminal or in the linked Telegram chat.
 function sendSms(text) {
     console.log(`[SMS → ${demoPhone}] ${text}`);
+    if (process.env.FINPILOT_SMS_PREVIEW === '0') {
+        return { to: demoPhone, text: 'Код отправлен. В демо-версии SMS не уходит на телефон: код показан в терминале сервера.' };
+    }
     return { to: demoPhone, text };
 }
 

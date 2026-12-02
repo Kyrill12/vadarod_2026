@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { BankError } from './bank.mjs';
@@ -240,8 +240,11 @@ export function createBankV1({ bank, file, confirmations, executeOrder, audit, o
     }
 
     async function route(method, pathname, query, headers, body) {
-        // The demo bank accepts any bearer token, but the headers the specification requires must be there.
-        if (!/^Bearer \S+/.test(headers.authorization ?? '')) return fail(401, 'Отсутствует или невалиден токен авторизации.', pathname);
+        // One bearer token for API clients: FINPILOT_API_TOKEN, else the public server's access token (it guards the same header), else 'demo'.
+        const expected = createHash('sha256').update(`Bearer ${process.env.FINPILOT_API_TOKEN?.trim() || process.env.FINPILOT_ACCESS_TOKEN?.trim() || 'demo'}`).digest();
+        if (!timingSafeEqual(expected, createHash('sha256').update(String(headers.authorization ?? '')).digest())) {
+            return fail(401, 'Отсутствует или невалиден токен авторизации.', pathname);
+        }
         if (!headers['x-request-id']) return fail(400, 'Отсутствует обязательный заголовок X-Request-ID.', pathname);
         const requestId = headers['x-request-id'];
 

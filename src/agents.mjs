@@ -1,3 +1,6 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BankError } from './bank.mjs';
 import { formatMoney } from '../public/money.js';
 import { dateText, financeAgent, financeCards, signedMoney } from './finance-agent.mjs';
@@ -216,7 +219,29 @@ const understood = {
 };
 const reserveMinor = 10_000_000;
 // The last explained answer per account, so "почему?" refers to what the user just saw.
-const conversations = new Map();
+// Kept next to the bank database, so a server restart in the middle of a demo does not make the assistant forget the thread.
+const conversationsFile = process.env.FINPILOT_DB
+    ? join(dirname(resolve(process.env.FINPILOT_DB)), 'chat-context.json')
+    : fileURLToPath(new URL('../.local/chat-context.json', import.meta.url));
+// Maps are written as { $map: [...] }; functions on a stored trace are dropped, only its text is needed for "почему?".
+const toJson = (key, value) => value instanceof Map ? { $map: [...value] } : value;
+const fromJson = (key, value) => value && Array.isArray(value.$map) ? new Map(value.$map) : value;
+function loadConversations() {
+    try {
+        return existsSync(conversationsFile) ? new Map(JSON.parse(readFileSync(conversationsFile, 'utf8'), fromJson)) : new Map();
+    } catch {
+        return new Map();
+    }
+}
+function saveConversations() {
+    try {
+        mkdirSync(dirname(conversationsFile), { recursive: true });
+        writeFileSync(conversationsFile, JSON.stringify([...conversations], toJson));
+    } catch (error) {
+        console.warn(`Контекст чата не сохранён: ${error.message}`);
+    }
+}
+const conversations = loadConversations();
 const pendingLifetime = 10 * 60_000;
 const conversationLifetime = 60 * 60_000;
 
@@ -953,7 +978,9 @@ export const orchestratorAgent = {
             if (!resume.previous) return { reply: 'В этом чате ещё нет ответа по этой теме. Уточните, что посчитать или показать.' };
             const resumedIntent = resume.followUp ? continueFinance(resume.previous, resume.followUp) : resume.previous.intent;
             if (!resumedIntent) return { reply: 'Нашёл предыдущий вопрос по этой теме. Уточните, что поменять в расчёте.' };
-            return answerCommand(api, accountId, message, audit, { ...options, resumedIntent });
+            const resumed = await answerCommand(api, accountId, message, audit, { ...options, resumedIntent });
+            saveConversations();
+            return resumed;
         }
         const commands = splitCommands(normalize(message));
         if (plan && commands.length > plan.multi_actions) {
@@ -967,7 +994,9 @@ export const orchestratorAgent = {
             audit?.log({ type: 'plan_limit', account_id: accountId, plan: plan.id, feature: 'multi_actions', actions: commands.length });
             return { reply, card: { lead: reply, choices: next ? [toPlans(next)] : [] } };
         }
-        return commands.length > 1 ? answerBatch(api, accountId, commands, audit, options) : answerCommand(api, accountId, message, audit, options);
+        const result = await (commands.length > 1 ? answerBatch(api, accountId, commands, audit, options) : answerCommand(api, accountId, message, audit, options));
+        saveConversations();
+        return result;
     },
     // A confirmation happens outside the chat, but "почему?" afterwards must cover it too.
     noteConfirmation(order, { method, booked, failure }) {
@@ -995,5 +1024,6 @@ export const orchestratorAgent = {
                 state.draft = remaining.length > 1 ? remaining : remaining[0];
             }
         }
+        saveConversations();
     },
 };

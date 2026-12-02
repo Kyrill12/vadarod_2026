@@ -31,7 +31,7 @@ node scripts/export-v1.mjs
 
 ## Эндпоинты
 
-Каждый запрос требует заголовки `Authorization: Bearer <токен>` (в демо-версии подходит любой) и `X-Request-ID`. Без них ответ — 401 и 400. Ошибки приходят в формате спецификации: `{ timestamp, status, error, message, path }`, для баланса — `{ timestamp, requestId, error: { code, message } }`.
+Каждый запрос требует заголовки `Authorization: Bearer <токен>` (токен задаётся переменной `FINPILOT_API_TOKEN`; на публичном сервере без неё — `FINPILOT_ACCESS_TOKEN`, локально — `demo`) и `X-Request-ID`. Без них или с другим токеном ответ — 401 и 400. Ошибки приходят в формате спецификации: `{ timestamp, status, error, message, path }`, для баланса — `{ timestamp, requestId, error: { code, message } }`.
 
 | Метод и путь | Что делает |
 | --- | --- |
