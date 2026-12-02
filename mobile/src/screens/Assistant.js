@@ -34,7 +34,7 @@ const prompts = [
     ['Оплатить аренду', 'Оплати RENT-11'],
 ];
 
-export default function Assistant({ account, messages, tariff, pending, onSend, onOrderAction, onOpen, onPlans }) {
+export default function Assistant({ account, messages, orders, tariff, pending, onSend, onOrderAction, onOpen, onPlans }) {
     const styles = useStyles();
     const colors = useColors();
     const [text, setText] = useState('');
@@ -58,7 +58,8 @@ export default function Assistant({ account, messages, tariff, pending, onSend, 
                             <Text style={message.sender === 'user' ? styles.userText : styles.botText}>{message.text}</Text>
                         </View>
                         {message.card ? <ChatCard card={message.card} onPrompt={submit} onOpen={onOpen} /> : null}
-                        {message.order ? <OrderCard order={message.order} onAction={onOrderAction} /> : null}
+                        {/* The card follows the payment's current status: it may have been confirmed or declined elsewhere since. */}
+                        {message.order ? <OrderCard order={orders?.find(({ id }) => id === message.order.id) ?? message.order} onAction={onOrderAction} /> : null}
                     </View>
                 ))}
             </ScrollView>

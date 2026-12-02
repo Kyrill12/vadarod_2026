@@ -1,7 +1,7 @@
 import Feather from '@expo/vector-icons/Feather';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, KeyboardAvoidingView, Linking, Platform, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, apiUrl, hosted, post } from './src/api';
 import { BillSheet, NewAccountSheet, TransferSheet } from './src/AccountForms';
@@ -83,6 +83,20 @@ function Main() {
     }, []);
 
     useEffect(() => { refresh(accountId); }, [accountId, refresh]);
+
+    // Decisions made outside the app (a payment declined in Telegram, a document signed via the bank API) show up within seconds.
+    useEffect(() => {
+        const timer = setInterval(() => {
+            if (AppState.currentState === 'active') refresh(accountId);
+        }, 5000);
+        return () => clearInterval(timer);
+    }, [accountId, refresh]);
+
+    // The Start trial is over: the plans screen opens by itself and stays until a paid plan is chosen.
+    const trialEnded = Boolean(data?.tariff?.trial?.expired);
+    useEffect(() => {
+        if (trialEnded) openPlans('Пробный период закончился. Чтобы продолжить работу с ФинПилотом, выберите платный тариф.');
+    }, [trialEnded]);
 
     // A notification a week before, the day before and on the day, once per payment and stage.
     useEffect(() => {
@@ -259,7 +273,8 @@ function Main() {
     function planChanged(tariff) {
         setSheet(null);
         setData((current) => current && { ...current, tariff });
-        say('assistant', `Тариф ${tariff.plan.name}: ${tariff.limit} запросов в неделю, счетов до ${tariff.accounts.limit}. На этой неделе осталось ${tariff.remaining}.`);
+        const accounts = tariff.accounts.limit === null ? 'счета без ограничений' : `счетов до ${tariff.accounts.limit}`;
+        say('assistant', `Тариф ${tariff.plan.name}: ${tariff.limit} запросов в неделю, ${accounts}. На этой неделе осталось ${tariff.remaining}.`);
     }
 
     async function pullToRefresh() {
@@ -292,7 +307,9 @@ function Main() {
                         <Pressable style={({ pressed }) => [styles.sandbox, pressed && { opacity: 0.6 }]} onPress={() => openPlans()}
                             accessibilityRole="button" accessibilityLabel="Тариф">
                             <View style={styles.sandboxDot} />
-                            <Text style={styles.sandboxText}>{data.tariff.plan.name}</Text>
+                            <Text style={styles.sandboxText}>
+                                {data.tariff.plan.name}{data.tariff.trial?.active ? ` · ${data.tariff.trial.days_left} дн.` : ''}
+                            </Text>
                         </Pressable>
                     ) : null}
                     <Pressable style={({ pressed }) => [styles.themeButton, pressed && { opacity: 0.6 }]} onPress={theme.toggle}
@@ -329,7 +346,7 @@ function Main() {
                         ) : <ActivityIndicator size="large" color={colors.ink} />}
                     </View>
                 ) : tab === 'assistant' ? (
-                    <Assistant key={accountId} account={account} messages={messages} tariff={data.tariff}
+                    <Assistant key={accountId} account={account} messages={messages} orders={data.orders} tariff={data.tariff}
                         pending={pending || data.accountId !== accountId} onSend={send} onOrderAction={orderAction}
                         onOpen={(target) => {
                             if (target === 'plans') return openPlans();

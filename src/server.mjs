@@ -17,6 +17,8 @@ import { pushSubscription, startPushReminders } from './push-reminders.mjs';
 import { transcribe, voiceStatus } from './voice.mjs';
 import { createPlans } from './plans.mjs';
 import { statementReport } from './report.mjs';
+import { createTelegram } from './telegram.mjs';
+import { createBankV1 } from './bank-v1.mjs';
 
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
@@ -55,6 +57,9 @@ const orderFacts = (order) => ({ order_id: order.id, account_id: order.account_i
     document_ref: order.document_ref, amount_minor: order.amount_minor });
 const autopay = createAutopay(localFile('autopay.json'), bank);
 autopay.runDue();
+// Actions that need an active plan: after the Start trial they wait for a paid one.
+// Reading, the plans screen, cancelling and the demo clock stay open; the chat answers with its own message.
+const paidActions = /^\/api\/(?:autopay\/prepare|recurring\/(?:plan|unplan)|voice\/transcribe|accounts|transfers|bills|orders\/[\w-]+\/(?:confirm|approve|sms|challenge))$/;
 const isDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 // Orders approved in advance show as scheduled until their date.
 const withSchedule = (data) => {
@@ -62,6 +67,50 @@ const withSchedule = (data) => {
     return data.orders.map((order) => scheduled.has(order.id) ? { ...order, status: 'scheduled', scheduled_date: scheduled.get(order.id) } : order);
 };
 const sendReminders = startPushReminders(bank);
+
+// Sends a confirmed draft to the bank. Shared by the app and the Telegram bot, so both leave the same audit trail.
+function executeOrder(order, method) {
+    const api = `POST /bank/v1/payments/${order.id}/execute`;
+    try {
+        let booked;
+        try {
+            booked = bankApi.client.post(`/payments/${order.id}/execute`);
+        } catch (error) {
+            audit.log({ type: 'api_call', api, account_id: order.account_id, status: error.status, code: error.code });
+            if (error.status < 500) throw error;
+            throw Object.assign(new BankError(`Банк не принял платёж: сервис исполнения вернул ошибку ${error.status}. ` +
+                'Платёж не отправлен, деньги не списаны, черновик сохранён. Повторите подтверждение через минуту — понадобится новый код.', 503),
+            { code: error.code });
+        }
+        audit.log({ type: 'payment_sent', api, ...orderFacts(booked), status: booked.status, transaction_id: booked.booked_transaction_id });
+        orchestratorAgent.noteConfirmation(order, { method, booked });
+        return booked;
+    } catch (error) {
+        audit.log({ type: 'payment_failed', ...orderFacts(order), reason: error.message, failure_code: error.code ?? null, result: 'not_sent' });
+        orchestratorAgent.noteConfirmation(order, { method, failure: error.message });
+        throw error;
+    }
+}
+// The bank API in the organisers' format (/api/v1/...), over the same sandbox bank. Signing pays only with a one-time code.
+const bankV1 = createBankV1({ bank, file: localFile('bank-v1.json'), confirmations, executeOrder, audit, orderFacts,
+    checkActive: () => tariffs.checkActive() });
+
+// The Telegram bot starts only with a token from @BotFather; it is kept in the environment, never in the repository.
+const telegramToken = process.env.FINPILOT_TELEGRAM_TOKEN?.trim();
+const telegram = telegramToken ? createTelegram({
+    token: telegramToken, apiBase: process.env.FINPILOT_TELEGRAM_API?.trim() || undefined,
+    file: localFile('telegram.json'), bank, api: bankApi.client, audit, orderFacts,
+    // The bot only delivers a code; the payment is executed by POST /api/orders/{id}/confirm with that code.
+    requestCode: (order) => {
+        const issued = confirmations.sms(order, null, 'telegram');
+        audit.log({ type: 'confirmation_requested', method: 'sms', channel: 'telegram', execute_on: null, ...orderFacts(order) });
+        return issued;
+    },
+    snapshot: (accountId) => financeAgent.snapshot(bank, accountId),
+    forecast: (data) => cashForecast({ ...data, orders: withSchedule(data) }, plannedFor(data, plans.list(data.accountId))),
+    scheduledOrders: (accountId) => autopay.scheduledOrders(accountId),
+    checkActive: () => tariffs.checkActive(),
+}) : null;
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -130,6 +179,15 @@ const server = createServer(async (request, response) => {
         if (request.method === 'POST' && origin && origin !== requestOrigin && !mobileWeb) {
             throw new BankError('Запрос должен быть отправлен из приложения.', 403);
         }
+        if (pathname.startsWith('/api/v1/')) {
+            const body = ['POST', 'PATCH'].includes(request.method) ? await input(request) : null;
+            const result = await bankV1.handle(request.method, pathname, url.searchParams, request.headers, body);
+            if (request.headers['x-request-id']) response.setHeader('X-Request-ID', String(request.headers['x-request-id']).slice(0, 100));
+            for (const [name, value] of Object.entries(result.headers ?? {})) response.setHeader(name, value);
+            send(response, result.status, result.body);
+            return;
+        }
+        if (request.method === 'POST' && paidActions.test(pathname)) tariffs.checkActive();
         if (request.method === 'GET' && assets.has(pathname)) {
             const [file, type] = assets.get(pathname);
             send(response, 200, await readFile(new URL(`../public/${file}`, import.meta.url)), type);
@@ -191,6 +249,11 @@ const server = createServer(async (request, response) => {
             const list = pathname.endsWith('/plan') ? plans.add(accountId, suggestion, { date, amountMinor })
                 : plans.remove(accountId, key, suggestion.month);
             send(response, 200, { planned: plannedFor(data, list) });
+        } else if (request.method === 'GET' && pathname === '/api/telegram') {
+            send(response, 200, telegram?.status() ?? { enabled: false, bot: null, linked: 0 });
+        } else if (request.method === 'POST' && pathname === '/api/telegram/link') {
+            if (!telegram) throw new BankError('Telegram-бот не настроен на сервере.', 503);
+            send(response, 200, telegram.link());
         } else if (request.method === 'GET' && pathname === '/api/voice/status') {
             // Answers 200 either way: the app shows the maintenance message instead of a connection error.
             send(response, 200, await voiceStatus());
@@ -205,7 +268,8 @@ const server = createServer(async (request, response) => {
                 throw new BankError('Введите сообщение длиной до 800 символов и выберите счёт.');
             }
             // Every message to the assistant counts against the plan's weekly allowance, except "почему?" and service commands.
-            const spent = orchestratorAgent.isService(message) ? { allowed: true } : tariffs.spend();
+            // After the Start trial even they are refused: spend() answers with the trial message first.
+            const spent = orchestratorAgent.isService(message) && !tariffs.status().trial.expired ? { allowed: true } : tariffs.spend();
             if (!spent.allowed) {
                 audit.log({ type: 'plan_limit', account_id: accountId, plan: spent.plan.id, limit: spent.plan.weekly_requests, result: 'refused' });
                 send(response, 200, { ...tariffs.limitReply(spent), tariff: tariffs.status() });
@@ -260,7 +324,7 @@ const server = createServer(async (request, response) => {
             const entry = bankApi.client.get(`/accounts/${encodeURIComponent(accountId)}/transactions/${pathname.split('/')[3]}`);
             // How the client confirmed the payment, from the audit trail.
             const confirmed = entry.order && audit.list(2000).find((event) => event.type === 'payment_confirmed' && event.order_id === entry.order.id);
-            send(response, 200, { ...entry, confirmation: confirmed ? { method: confirmed.method, at: confirmed.at } : null });
+            send(response, 200, { ...entry, confirmation: confirmed ? { method: confirmed.method, channel: confirmed.code_channel ?? null, at: confirmed.at } : null });
         } else if (request.method === 'GET' && pathname === '/api/audit') {
             send(response, 200, { entries: audit.list(Math.min(Number(url.searchParams.get('limit')) || 50, 500)) });
         } else if (request.method === 'POST' && /^\/api\/orders\/[a-z0-9_-]+\/cancel$/i.test(pathname)) {
@@ -278,9 +342,27 @@ const server = createServer(async (request, response) => {
             if (!order) throw new BankError('Платёжное поручение не найдено.', 404);
             const scheduledOn = autopay.scheduledOrders(body.accountId).get(id);
             if (scheduledOn) throw new BankError(`Платёж уже запланирован на ${scheduledOn}. Отмените автоплатёж, чтобы изменить его.`, 409);
-            if (action === 'sms' || action === 'challenge') {
-                const result = action === 'sms' ? confirmations.sms(order, executeOn) : confirmations.challenge(order, executeOn);
-                audit.log({ type: 'confirmation_requested', method: action === 'sms' ? 'sms' : 'signature', execute_on: executeOn, ...orderFacts(order) });
+            if (action === 'challenge') {
+                const result = confirmations.challenge(order, executeOn);
+                audit.log({ type: 'confirmation_requested', method: 'signature', execute_on: executeOn, ...orderFacts(order) });
+                send(response, 200, result);
+                return;
+            }
+            if (action === 'sms') {
+                // The client picks SMS or a linked Telegram chat; if the bot cannot deliver the code, it goes by the sandbox SMS.
+                let channel = body.via === 'telegram' && telegram?.status().linked ? 'telegram' : 'sms';
+                let result = confirmations.sms(order, executeOn, channel);
+                if (channel === 'telegram') {
+                    try {
+                        await telegram.sendCode(result.code, result.message);
+                        result = { channel, bot: telegram.status().bot, expiresAt: result.expiresAt };
+                    } catch (error) {
+                        console.warn(`[Telegram] Код не доставлен, отправляю SMS: ${error.message}`);
+                        channel = 'sms';
+                        result = confirmations.sms(order, executeOn);
+                    }
+                }
+                audit.log({ type: 'confirmation_requested', method: 'sms', channel, execute_on: executeOn, ...orderFacts(order) });
                 send(response, 200, result);
                 return;
             }
@@ -292,8 +374,8 @@ const server = createServer(async (request, response) => {
                     tariffs.checkAutopay(autopay.approvedCount(body.itemId));
                     confirmations.check(order, body, executeOn);
                 } else {
-                    // Money moves only with an SMS code or a signature from a bound device.
-                    confirmations.check(order, body);
+                    // Money moves only with a one-time code (SMS or Telegram) or a signature from a bound device.
+                    proof.code_channel = confirmations.check(order, body)?.channel ?? null;
                 }
             } catch (error) {
                 audit.log({ type: 'confirmation_rejected', ...proof, ...orderFacts(order), reason: error.message, result: 'not_sent' });
@@ -305,26 +387,7 @@ const server = createServer(async (request, response) => {
                 audit.log({ type: 'autopay_scheduled', ...orderFacts(order), execute_on: executeOn });
                 send(response, 200, result);
             } else {
-                try {
-                    let booked;
-                    try {
-                        booked = bankApi.client.post(`/payments/${id}/execute`);
-                    } catch (error) {
-                        audit.log({ type: 'api_call', api: `POST /bank/v1/payments/${id}/execute`, account_id: order.account_id, status: error.status, code: error.code });
-                        if (error.status < 500) throw error;
-                        throw Object.assign(new BankError(`Банк не принял платёж: сервис исполнения вернул ошибку ${error.status}. ` +
-                            'Платёж не отправлен, деньги не списаны, черновик сохранён. Повторите подтверждение через минуту — понадобится новый код.', 503),
-                        { code: error.code });
-                    }
-                    audit.log({ type: 'payment_sent', api: `POST /bank/v1/payments/${id}/execute`, ...orderFacts(booked),
-                        status: booked.status, transaction_id: booked.booked_transaction_id });
-                    orchestratorAgent.noteConfirmation(order, { method: body.method, booked });
-                    send(response, 200, booked);
-                } catch (error) {
-                    audit.log({ type: 'payment_failed', ...orderFacts(order), reason: error.message, failure_code: error.code ?? null, result: 'not_sent' });
-                    orchestratorAgent.noteConfirmation(order, { method: body.method, failure: error.message });
-                    throw error;
-                }
+                send(response, 200, executeOrder(order, proof.code_channel === 'telegram' ? 'telegram_code' : body.method));
             }
         } else if (request.method === 'POST' && pathname === '/api/devices/register') {
             send(response, 200, confirmations.registerDevice(await input(request) ?? {}));
@@ -346,6 +409,8 @@ const server = createServer(async (request, response) => {
         send(response, error.status ?? 500, { error: error.status ? error.message : 'Не удалось выполнить запрос.', ...(error instanceof BankError && error.code && { code: error.code }) });
     }
 });
+
+telegram?.start();
 
 server.listen(port, lan || publicUrl ? '0.0.0.0' : '127.0.0.1', () => {
     if (publicUrl) {

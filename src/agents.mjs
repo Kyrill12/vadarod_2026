@@ -866,7 +866,8 @@ export const orchestratorAgent = {
         const what = `${formatMoney(order.amount_minor)} получателю «${order.counterparty_name}»`;
         const trace = createTrace(`Подтверждение платежа ${what}`, { action: 'confirm' }, order.account_id, null);
         trace.facts.push(`Черновик ${order.id}: ${what}${order.document_ref ? `, документ ${order.document_ref}` : ''}.`);
-        trace.step(`Получил подтверждение: ${method === 'signature' ? 'цифровая подпись привязанного телефона' : 'код из SMS'} — проверка пройдена.`);
+        const how = { signature: 'цифровая подпись привязанного телефона', telegram_code: 'одноразовый код из привязанного чата Telegram, введённый в приложении' }[method] ?? 'код из SMS';
+        trace.step(`Получил подтверждение: ${how} — проверка пройдена.`);
         if (booked) {
             trace.step(`[API] POST /bank/v1/payments/${order.id}/execute — платёж проведён, операция ${booked.booked_transaction_id}.`);
             trace.conclusion = `платёж ${what} отправлен после вашего подтверждения; факт подтверждения записан в журнал.`;

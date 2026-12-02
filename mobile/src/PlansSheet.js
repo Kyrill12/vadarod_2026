@@ -7,7 +7,7 @@ import { Sheet, useSheetStyles } from './Sheet';
 import { glass, themed, useColors } from './theme';
 import { Button } from './ui';
 
-const price = (plan) => plan.free ? 'Бесплатно' : plan.price_minor ? `${formatMoney(plan.price_minor)} в месяц` : 'Цена уточняется';
+const price = (plan) => plan.trial_days ? `Пробный · ${plan.trial_days} дней бесплатно` : plan.free ? 'Бесплатно' : plan.price_minor ? `${formatMoney(plan.price_minor)} в месяц` : 'Цена уточняется';
 const upTo = (count) => count === null ? 'Счета без ограничений' : `До ${count} ${count === 1 ? 'счёта' : 'счетов'} в банке`;
 const whatIf = { basic: '«Что если»: базовый прогноз', extended: '«Что если»: свой резерв и покупка после поступления', full: '«Что если»: полный прогноз с задержкой поступлений' };
 const minutes = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -24,13 +24,18 @@ const features = (plan) => [
     ['download', 'Выгрузка выписки в Excel', plan.reports],
 ];
 
+const days = (count) => `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'день'
+    : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'дня' : 'дней'}`;
+
 // The plans side by side, this week's usage and the switch between them.
+// When the Start trial is over the sheet cannot be closed: the app continues only on a paid plan.
 export default function PlansSheet({ tariff, reason, onClose, onChanged }) {
     const sheet = useSheetStyles();
     const styles = useStyles();
     const colors = useColors();
     const [error, setError] = useState(null);
     const share = tariff.limit ? Math.min(1, tariff.used / tariff.limit) : 1;
+    const { trial } = tariff;
 
     async function choose(plan) {
         setError(null);
@@ -42,8 +47,11 @@ export default function PlansSheet({ tariff, reason, onClose, onChanged }) {
     }
 
     return (
-        <Sheet title="Тариф" onClose={onClose}>
+        <Sheet title={trial?.expired ? 'Выберите тариф' : 'Тариф'} onClose={trial?.expired ? null : onClose}>
             {reason ? <Text style={styles.warning}>{reason}</Text> : null}
+            {trial?.active ? (
+                <Text style={styles.trial}>Пробный период до {shortDate(trial.ends_on)} · осталось {days(trial.days_left)}. После него для работы нужен платный тариф.</Text>
+            ) : null}
             <View style={sheet.summary}>
                 <Text style={sheet.summaryText}>Сейчас · {tariff.plan.name}</Text>
                 <Text style={sheet.summaryAmount}>{tariff.remaining} из {tariff.limit}</Text>
@@ -66,7 +74,8 @@ export default function PlansSheet({ tariff, reason, onClose, onChanged }) {
                             <Text style={[styles.price, plan.free && { color: colors.success }]}>{price(plan)}</Text>
                         </View>
                         {features(plan).map(([icon, text, included]) => <Feature key={icon} icon={icon} text={text} included={included} />)}
-                        {active ? <Text style={styles.current}>Ваш тариф</Text>
+                        {active ? <Text style={[styles.current, trial?.expired && { color: colors.error }]}>{trial?.expired ? 'Пробный период закончился' : 'Ваш тариф'}</Text>
+                            : plan.trial_days && trial?.used ? <Text style={styles.used}>Пробный период уже использован</Text>
                             : <Button title={`Перейти на ${plan.name}`} kind={plan.weekly_requests > tariff.plan.weekly_requests ? 'primary' : 'secondary'}
                                 small onPress={() => choose(plan)} />}
                     </View>
@@ -102,4 +111,6 @@ const useStyles = themed((colors) => ({
     featureText: { color: colors.ink, fontSize: 14, flexShrink: 1 },
     featureOff: { color: colors.muted, textDecorationLine: 'line-through' },
     current: { color: colors.success, fontWeight: '700', fontSize: 13 },
+    used: { color: colors.muted, fontWeight: '600', fontSize: 13 },
+    trial: { color: colors.ink, backgroundColor: colors.successBg, borderRadius: 12, padding: 10, fontSize: 13, overflow: 'hidden' },
 }));

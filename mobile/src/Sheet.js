@@ -2,17 +2,19 @@ import Feather from '@expo/vector-icons/Feather';
 import { KeyboardAvoidingView, Modal, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { themed, useColors } from './theme';
 
-// A bottom sheet in the style of the payment confirmation.
+// A bottom sheet in the style of the payment confirmation. Without onClose it cannot be dismissed.
 export function Sheet({ title, onClose, children }) {
     const styles = useStyles();
     const colors = useColors();
     return (
-        <Modal transparent animationType="slide" visible onRequestClose={onClose}>
+        <Modal transparent animationType="slide" visible onRequestClose={onClose ?? (() => {})}>
             <KeyboardAvoidingView style={styles.backdrop} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
                 <View style={styles.sheet}>
                     <View style={styles.head}>
                         <Text style={styles.title}>{title}</Text>
-                        <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Закрыть"><Feather name="x" size={22} color={colors.ink} /></Pressable>
+                        {onClose ? (
+                            <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="Закрыть"><Feather name="x" size={22} color={colors.ink} /></Pressable>
+                        ) : null}
                     </View>
                     <ScrollView contentContainerStyle={styles.body} keyboardShouldPersistTaps="handled">{children}</ScrollView>
                 </View>

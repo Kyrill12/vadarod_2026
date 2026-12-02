@@ -33,9 +33,18 @@ function stems(name) {
         .map((word) => word.slice(0, Math.max(5, word.length - 2)));
 }
 
+const legalWord = new RegExp(`^${legalForm}$`, 'u');
+// For messages that leave the bank (Telegram): "ИП Петров Сергей" → "ИП Пе*** Се***",
+// enough to recognise your own payee, not enough to identify anyone.
+export const hideName = (name) => String(name ?? '').replace(/[\p{L}\d]+/gu,
+    (word) => legalWord.test(word) || word.length <= 2 ? word : `${word.slice(0, 2)}***`);
+// "TR-140" → "•••40", an account → "счёт ••4915".
+export const hideRef = (ref) => `•••${String(ref ?? '').slice(-2)}`;
+export const hideAccount = (account) => `счёт ••${String(account?.number ?? '').slice(-4)}`;
+
 // names: the client's company and counterparty names, whose mentions are masked even without a legal form.
 export function maskText(text, names = []) {
-    const known = [...new Set(names.flatMap(stems))];
+    const known = [...new Set(names.filter(Boolean).flatMap(stems))];
     let result = text.replace(/\p{L}{5,}/gu, (word) => known.some((stem) => word.toLowerCase().startsWith(stem)) ? '[КОНТРАГЕНТ]' : word);
     for (const [label, pattern] of rules) result = result.replace(pattern, label);
     // "[КОНТРАГЕНТ] [КОНТРАГЕНТ]" from a two-word name reads as one.
