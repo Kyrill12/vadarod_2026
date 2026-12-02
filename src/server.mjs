@@ -12,7 +12,6 @@ import { createPlanStore, findRecurring, plannedFor } from './recurring.mjs';
 import { cashForecast } from './cash-forecast.mjs';
 import { addDays, createAutopay } from './autopay.mjs';
 import { analyticsAgent, financeAgent, orchestratorAgent } from './agents.mjs';
-import { privateDemoEnabled } from './ai-privacy.mjs';
 import { listReminders, notificationPayload } from './reminders.mjs';
 import { pushSubscription, startPushReminders } from './push-reminders.mjs';
 import { transcribe, voiceStatus } from './voice.mjs';
@@ -22,11 +21,7 @@ import { statementReport } from './report.mjs';
 const port = Number(process.env.PORT || 4173);
 // Opt-in for the mobile app: a phone on the same Wi-Fi reaches the server by the computer's IP address.
 const lan = process.env.FINPILOT_LAN === '1';
-const privateDemo = privateDemoEnabled();
 const configuredOrigin = process.env.FINPILOT_PUBLIC_ORIGIN || process.env.RENDER_EXTERNAL_URL;
-if (privateDemo && (configuredOrigin || process.env.RENDER === 'true')) {
-    throw new Error('Локальное демо запускается на своём компьютере. Уберите настройки публичного сервера.');
-}
 const publicUrl = configuredOrigin ? new URL(configuredOrigin) : null;
 const accessToken = process.env.FINPILOT_ACCESS_TOKEN?.trim();
 if (process.env.RENDER === 'true' && !publicUrl) {
@@ -66,7 +61,7 @@ const withSchedule = (data) => {
     const scheduled = autopay.scheduledOrders(data.accountId);
     return data.orders.map((order) => scheduled.has(order.id) ? { ...order, status: 'scheduled', scheduled_date: scheduled.get(order.id) } : order);
 };
-const sendReminders = privateDemo ? null : startPushReminders(bank);
+const sendReminders = startPushReminders(bank);
 const assets = new Map([
     ['/', ['index.html', 'text/html; charset=utf-8']],
     ['/styles.css', ['styles.css', 'text/css; charset=utf-8']],
@@ -139,10 +134,9 @@ const server = createServer(async (request, response) => {
             const [file, type] = assets.get(pathname);
             send(response, 200, await readFile(new URL(`../public/${file}`, import.meta.url)), type);
         } else if (request.method === 'GET' && pathname === '/api/reminders') {
-            send(response, 200, { publicKey: sendReminders ? bank.push.keys.publicKey : null,
+            send(response, 200, { publicKey: bank.push.keys.publicKey,
                 events: listReminders(bank).map((event) => ({ ...event, notification: notificationPayload(event) })) });
         } else if (request.method === 'POST' && pathname === '/api/reminders/subscribe') {
-            if (!sendReminders) throw new BankError('В локальном демо фоновые веб-уведомления отключены.', 503);
             const subscription = pushSubscription(await input(request));
             if (!subscription) throw new BankError('Этот браузер не поддерживает фоновую подписку.');
             bank.push.add(subscription);

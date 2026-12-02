@@ -4,7 +4,6 @@ import { dateText, financeAgent, financeCards, signedMoney } from './finance-age
 import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agent.mjs';
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
-import { cloudAiAllowed } from './ai-privacy.mjs';
 import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
 import { purchaseExample, purchaseScenario } from './purchase-scenario.mjs';
@@ -96,7 +95,7 @@ function privateNames(api, accountId) {
 }
 
 // Intent models in the order they are tried. FINPILOT_LLM_URL points to a local OpenAI-compatible server
-// (Ollama with Qwen), and then the question never leaves the computer. An allowed cloud model with a key is the reserve:
+// (Ollama with Qwen), and then the question never leaves the computer. A cloud model with a key is the reserve:
 // it gets the question only when the local one is not set or does not answer, and always masked.
 function intentModels() {
     const models = [];
@@ -105,8 +104,6 @@ function intentModels() {
         models.push({ provider: 'Ollama', chat: true, local: true, endpoint: `${local}/v1/chat/completions`,
             model: process.env.FINPILOT_LLM_MODEL?.trim() || 'qwen2.5:3b' });
     }
-    // A cloud model is used only where the team allows it (FINPILOT_ALLOW_CLOUD_AI=1, never in the private demo).
-    if (!cloudAiAllowed()) return models;
     const aiaiKey = process.env.AIAI_API_KEY?.trim();
     const openaiKey = process.env.OPENAI_API_KEY?.trim();
     if (aiaiKey) {
