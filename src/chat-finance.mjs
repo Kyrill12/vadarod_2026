@@ -12,10 +12,109 @@ const period = /(?:за|в)\s+(?:прошл[а-я]*\s+месяц[а-я]*|это�
 const horizon = /(?:до|на|к)\s+(?:конц[ау]\s+(?:(?:этого\s+)?месяц[а-я]*|(?:этой\s+)?недел[а-я]*)|зарплат[а-я]*|завтра|послезавтра|сегодня|(?:\d{4}-\d{2}-\d{2}|\d{1,2}(?:\.\d{1,2}(?:\.\d{4})?|\s+[а-я]+)(?:\s+\d{4})?))/u;
 const delay = /(?:задерж|опозда|перенес|позже)/u;
 const reference = /[a-z][a-z\d]*(?:-[a-z\d]+)+/iu;
+export function documentReferenceReply(text) {
+    const value = text.trim().replace(/^(?:(?:номер|документ|счет)\s+|№\s*)+/u, '').replace(/[.!?]+$/u, '').trim();
+    return /^(?=[a-zа-я\d/-]*\d)[a-zа-я\d][a-zа-я\d/-]{0,39}$/iu.test(value) ? value.toUpperCase() : null;
+}
 const all = /по всем счетам|на всех счетах|всего на счетах|у компании/u;
 const categoryLabels = { sales: 'Продажи', rent: 'Аренда', payroll: 'Зарплата', supplies: 'Закупки', logistics: 'Логистика',
     equipment: 'Оборудование', tax: 'Налоги', fee: 'Комиссии', interest: 'Проценты', transfer: 'Переводы' };
 const minimum = /сам[а-я]*\s+низк|минимальн|какой\s+минимум|в какой день он будет/u;
+const namedAccount = /(?:^|\s)(?:на|по|для)\s+(основн|резервн)[а-я]*(?:\s+(?:расчетн[а-я]*\s+)?счет[а-я]*(?![а-я])|(?=\s*(?:$|[?!.;,])))/u;
+export const readAccountScope = (text) => text.match(namedAccount)?.[1];
+export const accountScopedActions = new Set(['balance', 'all_balances', 'free', 'history', 'search', 'summary',
+    'aggregate', 'projection', 'forecast', 'tax', 'document_status', 'bills', 'receivables', 'due_list', 'scheduled']);
+
+export const readSlots = {
+    goal: 'Уточните, что проверить: выписку, ожидаемое поступление, остаток, прогноз или статус документа?',
+    account: 'Какой именно счёт использовать? Уточните «основной» или «резервный».',
+    period: 'За какой период показать данные? Например, «за октябрь» или «за последние 7 дней».',
+    date: 'На какую дату нужен прогноз? Например, «на 15 декабря».',
+    document: 'Какой документ проверить? Пришлите его номер.',
+    category: 'Какую категорию операций использовать? Например, «аренда» или «логистика».',
+    filter: 'Что искать в выписке: контрагента, категорию, дату, точную сумму или номер документа?',
+};
+
+export function readClarification(slot, base, reply) {
+    return { action: 'clarify_read', slot, base, reply: reply ?? readSlots[slot] };
+}
+
+export function askReadClarification(trace, { slot, base, reply }) {
+    trace.pending = { kind: 'read', slot, base };
+    trace.reason = 'для ответа нужно уточнение.';
+    return { reply };
+}
+
+export function fillReadClarification({ slot, base }, text) {
+    if (slot === 'document') {
+        const ref = documentReferenceReply(text);
+        return ref ? { action: 'document_status', accountScope: base?.accountScope, ref } : null;
+    }
+    if (slot === 'account' && base) {
+        if (/^(?:по )?всем(?: счетам)?[!.?]*$/u.test(text)) {
+            if (['balance', 'all_balances'].includes(base.action)) return { action: 'all_balances' };
+            if (base.action === 'aggregate') return { ...base, all: true, accountScope: undefined };
+            return null;
+        }
+        const accountScope = readAccountScope(text) ?? readAccountScope(`на ${text}`);
+        return accountScope ? { ...base, accountScope, all: false } : null;
+    }
+    if (slot === 'period' || slot === 'date') {
+        const short = text.replace(/[?.!]+$/u, '').trim();
+        const when = short.match(period)?.[0] ?? `за ${short}`.match(period)?.[0];
+        const until = short.match(horizon)?.[0] ?? `на ${short}`.match(horizon)?.[0];
+        if (slot === 'date') return until ? { ...base, action: 'projection', until, tax: false } : null;
+        if (!when) return null;
+        if (base?.action === 'aggregate') return { ...base, when };
+        if (base?.action === 'due_list') return { ...base, when, until: null };
+        if (['bills', 'receivables'].includes(base?.action)) return { ...base, action: 'due_list', incoming: base.action === 'receivables', when };
+        if (base?.action === 'summary') return { ...base, action: 'aggregate', direction: 'both', text: '', when };
+        return { ...base, action: 'search', followPeriod: when };
+    }
+    if (slot === 'category') {
+        const category = searchCategory(text);
+        return category && base?.action === 'aggregate' ? { ...base, category, text } : null;
+    }
+    if (slot === 'filter') return { ...base, action: 'search', baseMessage: `${base?.baseMessage ?? 'найди'} ${text}` };
+    const goal = text.replace(/^(?:покажи\s+|давай\s+)/u, '').replace(/[?.!\s]+$/u, '');
+    if (/^(?:баланс|остаток|доступные деньги)$/u.test(goal)) return { action: 'balance', accountScope: base?.accountScope };
+    if (/^прогноз$/u.test(goal)) return readClarification('date', { action: 'projection', accountScope: base?.accountScope });
+    if (/^(?:выписку|выписка|операции)$/u.test(goal)) return readClarification('filter', { action: 'search', accountScope: base?.accountScope });
+    if (/^статус(?:\s+(?:документа|платежа))?$/u.test(goal)) return readClarification('document', base);
+    if (/^(?:ожидаемые поступления|поступление|должники)$/u.test(goal)) return { action: 'receivables', accountScope: base?.accountScope };
+    return null;
+}
+
+export function unresolvedQualifier(text, intent, continued) {
+    const action = intent?.action;
+    if (action && !accountScopedActions.has(action)) return null;
+    if (/(?:на|по|для)\s+(?:(?:валютн|рублев|втор|друг|отдельн)[а-я]*\s+счет|счет[а-я]*\s+(?:№\s*)?\d)/u.test(text)) {
+        return readClarification('account', intent);
+    }
+    if (/[₽€$£¥]|\b(?:usd|eur|rub|rur|gbp|pln|kzt)\b|доллар|евро|российск[а-я]*\s+руб/u.test(text)) {
+        return readClarification('goal', null, 'Выписка и расчёты по демо-счетам доступны в BYN. Уточните, что показать в BYN.');
+    }
+    if (/(?:за|в)\s+(?:(?:этот|прошл[а-я]*|текущ[а-я]*|[1-4][-й]*)\s+)?(?:квартал|полугоди|год)|с\s+\d{1,4}[^?]*?\s+по\s+\d|за\s+(?:(?:последние|прошедшие)\s+)?\d+\s+(?:недел|месяц|лет)/u.test(text)) {
+        return readClarification('period', intent, 'Не смог применить указанный период. Уточните конкретный месяц или число последних дней.');
+    }
+    if (/(?:свыше|более|меньше|дороже|дешевле|не менее|не более|от)\s+\d[\d ,.]*\s*(?:byn|руб|тыс)/u.test(text)) {
+        return readClarification('filter', { action: 'search', accountScope: intent?.accountScope }, 'Фильтр по диапазону суммы пока недоступен. Укажите точную сумму в BYN или другой критерий поиска.');
+    }
+    if (/\s(?:кроме|исключая|за вычетом)\s/u.test(text)) {
+        return readClarification('filter', { action: 'search', accountScope: intent?.accountScope }, 'Не смог применить указанное исключение. Уточните, какую категорию или какие операции показать.');
+    }
+    if (!continued && ['balance', 'all_balances', 'free', 'forecast', 'scheduled', 'tax', 'summary'].includes(action) && (period.test(text) || horizon.test(text))) {
+        return readClarification('goal', intent, 'Вижу, что вы указали срок или период. Уточните, что нужно за это время: операции, остаток на дату или прогноз.');
+    }
+    if (!continued && ['balance', 'free', 'history', 'summary', 'receivables', 'bills', 'forecast'].includes(action)
+        && (reference.test(text) || /(?:^|\s)(?:по нему|по ней|по ним|из этих|из них|именно оно|этот платеж|эту операцию)(?![а-я])/u.test(text))) {
+        return readClarification('document', intent, 'Уточните, о каком документе или операции речь. Можно указать номер документа.');
+    }
+    if (!action && /^(?:а\s+|теперь\s+|только\s+|точнее[,\s]+|ой[,\s]+)/u.test(text)) {
+        return readClarification('goal', null, 'Похоже, это уточнение к предыдущему ответу. Что именно изменить: счёт, период, категорию или документ?');
+    }
+    return null;
+}
 
 function financeRefinement(text) {
     const short = text.replace(/^(?:(?:а|и|тогда|теперь|ой|точнее|лучше|только)[,\s]+)+/u, '').replace(/[?!.]+$/u, '').trim();
@@ -56,8 +155,12 @@ export function resumeFinance(topics, text) {
 export function readFinanceIntent(text) {
     const when = text.match(period)?.[0];
     const until = text.match(horizon)?.[0];
-    const ref = text.match(reference)?.[0]?.toUpperCase();
+    const ref = text.match(reference)?.[0]?.toUpperCase()
+        ?? documentReferenceReply(text.match(/(?:документ[а-я]*|счет[а-я]*|номер)\s+((?:№\s*)?[a-zа-я\d/-]+)\s*[?.!]*$/u)?.[1] ?? '');
     if (ref && /оплачен|статус|что с|где|прош[её]л/u.test(text)) return { action: 'document_status', ref };
+    if (/статус\s+(?:(?:этого|того)\s+)?(?:документ|платеж)|(?:оплачен|прошел|проведен)[а-я]*\s+(?:ли\s+)?(?:этот\s+)?(?:документ|платеж|счет)/u.test(text)) {
+        return { action: 'document_status', ref: null };
+    }
     if (/налог/u.test(text)) {
         if (/заплатил|оплатил|уплатил|потратил|расход|сколько\s+ушло/u.test(text) && /сколько|сумм|итог|расход/u.test(text)) {
             return { action: 'aggregate', text, when, direction: 'out', category: 'tax', all: all.test(text) };
@@ -72,21 +175,28 @@ export function readFinanceIntent(text) {
         return { action: 'projection', until, delayText: delay.test(text) ? text : null };
     }
     if (/сколько|какой|покажи|баланс|остаток/u.test(text) && all.test(text) && !/расход|поступ|списа|заплат|потрат/u.test(text)) return { action: 'all_balances' };
+    if (/общ(?:ий|его|ем)\s+(?:доступный\s+)?(?:остаток|остатка|остатке|баланс)/u.test(text) && !/расход|поступ|списа|заплат|потрат/u.test(text)) {
+        return { action: 'all_balances', focus: /удерж|заморож/u.test(text) ? 'held' : null };
+    }
+    if (/на каком (?:из )?счет[а-я]*\s+больше (?:доступн|денег|средств)/u.test(text)) {
+        return { action: 'all_balances', focus: 'largest' };
+    }
     if (/доступно|заморожено|удержано/u.test(text) && /сколько|покажи/u.test(text)) return { action: 'balance' };
     if (/автоплатеж|запланирован[а-я]*\s+платеж/u.test(text)) return { action: 'scheduled' };
     if (/кто.*долж|от кого|ожида[а-я]*\s+поступ|кто.*(?:заплатит|просроч)/u.test(text) && (when || until || /просроч/u.test(text))) {
         return { action: 'due_list', incoming: true, when, until, overdue: /просроч/u.test(text) };
     }
     if (/что оплатить|к оплате|срок оплаты|что.*просроч/u.test(text) && (when || until || /просроч/u.test(text))) {
-        return { action: 'due_list', when, until, overdue: /просроч/u.test(text) };
+        return { action: 'due_list', when, until, category: searchCategory(text), overdue: /просроч/u.test(text) };
     }
     if (/когда|ближайш|срок/u.test(text) && !/оплатил|платил|прошл|списал/u.test(text)) {
         const category = /зарплат/u.test(text) ? 'payroll' : /аренд/u.test(text) ? 'rent' : null;
         if (category) return { action: 'due_list', category, when, until };
     }
     if (when && /итоги|сводк|оборот|отчет/u.test(text)) return { action: 'aggregate', text, when, all: all.test(text), direction: 'both' };
+    if (when && /выписк|истори[яию]|операци|транзакци/u.test(text)) return { action: 'search', followPeriod: when };
     if (!/^(?:найди|поиск)/u.test(text) && /расход|потрат|списал|ушло|заплатил|(?:сколько|итог).*поступ|выручк/u.test(text) &&
-        (when || /сколько|больше всего|по категори|по контрагент/u.test(text))) {
+        (when || searchCategory(text) || /сколько|больше всего|по категори|по контрагент|расход[а-я]*\s+на/u.test(text))) {
         return { action: 'aggregate', text, when, all: all.test(text), byCategory: /по категори/u.test(text),
             direction: /расход|потрат|списал|ушло|заплатил/u.test(text) ? 'out' : 'in' };
     }
@@ -97,6 +207,13 @@ export function continueFinance(previous, text) {
     if (!previous) return null;
     const { intent, message, receiptIds, selectedReceipt } = previous;
     const { short, when, until, periodOnly, deadlineOnly, comparison, allAccounts } = financeRefinement(text);
+    const accountScope = readAccountScope(short);
+    if (accountScope && /^(?:на|по|для)\s+(?:основн|резервн)[а-я]*(?:\s+(?:расчетн[а-я]*\s+)?счет[а-я]*)?$/u.test(short) && accountScopedActions.has(intent.action)) {
+        return { ...intent, action: intent.action === 'all_balances' ? 'balance' : intent.action, accountScope, all: false };
+    }
+    if (['balance', 'all_balances'].includes(intent.action) && /^(?:сколько\s+)?(?:из них\s+)?(?:удержано|заморожено|банк удерживает)/u.test(short)) {
+        return { ...intent, focus: 'held' };
+    }
     if (receiptIds && /(?:поступлен|из этих|из них)/u.test(short) && /сам[а-я]*\s+(?:больш|крупн)|наибольш/u.test(short)) {
         return { action: 'due_list', incoming: true, receiptIds, largest: true, when: intent.when, until: intent.until };
     }
@@ -123,7 +240,7 @@ export function continueFinance(previous, text) {
     if (periodOnly && intent.action === 'search') return { ...intent, followPeriod: when, baseMessage: intent.baseMessage ?? message };
     if (allAccounts) {
         if (['balance', 'all_balances'].includes(intent.action)) return { action: 'all_balances' };
-        if (intent.action === 'aggregate') return { ...intent, all: true };
+        if (intent.action === 'aggregate') return { ...intent, all: true, accountScope: undefined };
     }
     if (intent.action === 'document_status' && /^(?:он|она|оно|по нему|по ней|у него|у нее|когда|сколько)/u.test(short)) {
         if (/оплачен|остал|срок|до какого|сколько|когда/u.test(short)) return { ...intent,
@@ -242,10 +359,17 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
                 ({ title: item.description, subtitle: dateText(item.booking_date), amount: signedMoney(item.amount_minor) })))
                 : answer(`Документ ${intent.ref} по выбранному счёту не найден.`);
         }
-        case 'all_balances':
-            return answer(`По всем счетам доступно ${formatMoney(sum(data.accounts, 'available_balance_minor'))}.`,
-                [{ label: 'Удержано банком', value: formatMoney(sum(data.accounts, 'held_minor')) }],
+        case 'all_balances': {
+            const held = formatMoney(sum(data.accounts, 'held_minor'));
+            const highest = Math.max(...data.accounts.map(({ available_balance_minor }) => available_balance_minor));
+            const leaders = data.accounts.filter(({ available_balance_minor }) => available_balance_minor === highest);
+            const lead = intent.focus === 'held' ? `По всем счетам банк удерживает ${held}.`
+                : intent.focus === 'largest' ? `${leaders.length === 1 ? 'Больше всего доступно на счёте' : 'Одинаковый максимальный остаток на счетах'} ${leaders.map(({ name }) => `«${name}»`).join(', ')} — ${formatMoney(highest)}.`
+                    : `По всем счетам доступно ${formatMoney(sum(data.accounts, 'available_balance_minor'))}.`;
+            return answer(lead,
+                [{ label: 'Удержано банком', value: held }],
                 data.accounts.map((account) => ({ title: account.name, amount: formatMoney(account.available_balance_minor) })));
+        }
         case 'scheduled': {
             const items = [...position.outflows.filter((item) => item.source === 'order'), ...planned];
             return answer(items.length ? 'Запланированные платежи по выбранному счёту.' : 'Запланированных платежей по выбранному счёту нет.', [], list(items));
@@ -289,6 +413,11 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
             const transactions = intent.all ? accounts().flatMap((account) => account.transactions) : data.transactions;
             const query = searchQuery({ ...data, transactions }, intent.text);
             const category = intent.category ?? query.category;
+            const subject = intent.direction === 'out' && intent.text.match(/(?:расход[а-я]*|потрат[а-я]*|ушло)\s+на\s+([а-я][а-я\s-]*?)(?=\s+(?:за|по|в)\s|[?.!,]|$)/u)?.[1]?.trim();
+            if (!category && !query.counterparties.length && subject && !/^(?:все|счет[а-я]*|этой недел)/u.test(subject)) {
+                return askReadClarification(trace, readClarification('category', intent,
+                    `Уточните, как найти «${subject}» в выписке: какую категорию использовать?`));
+            }
             trace.category = category;
             const matchingTransactions = transactions.filter((item) => item.status === 'booked' && item.booking_date <= today
                 && (intent.direction === 'both' || (intent.direction === 'out' ? item.amount_minor < 0 : item.amount_minor > 0))
@@ -334,7 +463,7 @@ export function financeAnswer(data, intent, trace, { plan, accounts, planned = [
         }
         case 'projection': {
             const end = intent.until ? endDate(intent.until, position) : intent.tax ? taxEnd : intent.when ? periodBounds(intent.when, today)[1] : position.period_end;
-            if (!end || end < today) return answer('Укажите будущую дату прогноза. Например, «Прогноз до 15 декабря».');
+            if (!end || end < today) return askReadClarification(trace, readClarification('date', intent, 'Укажите будущую дату прогноза. Например, «до 15 декабря».'));
             const baseline = cashForecast(data, planned, { allDays: true });
             const day = baseline.daily.find((entry) => entry.date === end);
             if (!day) return answer('Прогноз доступен в пределах 12 календарных месяцев, включая текущий.');

@@ -21,6 +21,13 @@ function candidates() {
 
 let baseUrl;
 
+function validDashboard(data) {
+    return Array.isArray(data?.accounts) && typeof data.accountId === 'string' &&
+        data.accounts.some((account) => account?.id === data.accountId) &&
+        typeof data.company?.business_date === 'string' && data.summary &&
+        ['transactions', 'bills', 'orders', 'receivables'].every((key) => Array.isArray(data[key]));
+}
+
 async function request(url, options, timeout) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeout);
@@ -32,14 +39,18 @@ async function request(url, options, timeout) {
         if (!response.ok) {
             throw Object.assign(new Error(result?.error ?? 'Не удалось выполнить запрос.'), { status: response.status, code: result?.code });
         }
-        if (hosted && !result) throw new Error('Сервер пока не готов. Попробуйте ещё раз.');
-        return result ?? {};
+        if (!result || (/\/api\/dashboard(?:\?|$)/.test(url) && !validDashboard(result))) {
+            throw Object.assign(new Error('ФинПилот получил неполный ответ от сервера. Проверьте подключение и повторите попытку.'),
+                { code: 'INVALID_RESPONSE' });
+        }
+        return result;
     } finally {
         clearTimeout(timer);
     }
 }
 
 async function resolveBase(path) {
+    let invalidResponse;
     for (const url of candidates()) {
         try {
             const result = await request(`${url}${path}`, undefined, 3000);
@@ -47,9 +58,11 @@ async function resolveBase(path) {
             return result;
         } catch (error) {
             if (configuredBase && error.status) throw error;
+            if (error.code === 'INVALID_RESPONSE') invalidResponse = error;
             // Try the next address.
         }
     }
+    if (invalidResponse) throw invalidResponse;
     throw new Error(`Нет связи с сервером ФинПилота. Запустите «npm start» в папке проекта. Проверенные адреса: ${candidates().join(', ')}.`);
 }
 
@@ -71,6 +84,7 @@ export async function api(path, options) {
     } catch (error) {
         if (error.status) throw error;
         baseUrl = undefined;
+        if (error.code === 'INVALID_RESPONSE') throw error;
         if (error.name === 'AbortError') throw new Error('Сервер ФинПилота не ответил вовремя. Попробуйте ещё раз.');
         if (voiceUpload) throw new Error('Запись не удалось отправить на сервер ФинПилота. Попробуйте ещё раз.');
         throw new Error('Нет связи с сервером ФинПилота. Проверьте, что он запущен.');

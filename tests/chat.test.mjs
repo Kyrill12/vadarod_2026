@@ -58,7 +58,7 @@ test('tax, coverage, delayed receipts and upcoming bills share the same deadline
 test('search follow-up keeps the category and isolates conversations', async () => {
     assert.match((await ask('Найди налоговые платежи за ноябрь', 'search')).reply, /TAX-1106/u);
     assert.match((await ask('А за октябрь?', 'search')).reply, /категория: налоги.*октября/u);
-    assert.match((await ask('А за октябрь?', 'other')).reply, /^Могу показать/u);
+    assert.match((await ask('А за октябрь?', 'other')).reply, /уточнение к предыдущему ответу/u);
 });
 
 test('expense follow-ups change one filter at a time and explain a comparison', async () => {
@@ -113,10 +113,65 @@ test('document follow-ups keep the exact reference', async () => {
     assert.match((await ask('Когда его надо оплатить?', id)).reply, /TAX-999999.*не найден/u);
 });
 
+test('a document check asks for its only missing field and accepts a short answer', async () => {
+    const id = 'missing-document';
+    await ask('Расходы на логистику за октябрь', id);
+    const missing = await ask('Покажи статус документа', id);
+    assert.match(missing.reply, /Какой документ проверить.*номер/u);
+    assert.match((await ask('№ TAX-1206', id)).reply, /TAX-1206[\s\S]*К оплате/u);
+    assert.match((await ask('Когда крайний срок?', id)).reply, /TAX-1206.*26 ноября/u);
+});
+
+test('named account scope and balance refinements do not depend on the selected tab', async () => {
+    const id = 'balance-account';
+    assert.match((await ask('Сколько мне доступно?', id)).reply, /921\s300/u);
+    const reserve = await ask('А на резервном', id);
+    assert.match(reserve.reply, /Резервный счёт.*119\s500/u);
+    assert.match((await ask('А сколько удержано?', id)).reply, /Резервный счёт.*2\s000/u);
+    assert.match((await ask('Теперь покажи общий остаток.', id)).reply, /1\s040\s800/u);
+    assert.match((await ask('А сколько из общего остатка банк удерживает?', id)).reply, /По всем счетам банк удерживает 35\s400/u);
+    assert.match((await ask('На каком из счетов больше доступных денег?', id)).reply, /Основной расчётный счёт.*921\s300/u);
+    assert.match((await ask('Покажи баланс по резервному счёту.', id)).reply, /Резервный счёт.*119\s500/u);
+});
+
+test('meaningful qualifiers are applied or explicitly surfaced before the chatbot falls back', async () => {
+    const id = 'qualifiers';
+    const statement = await ask('Покажи выписку за октябрь по резервному счёту.', id);
+    assert.match(statement.reply, /Резервный счёт/u);
+    assert.match(statement.reply, /31 октября/u);
+    const unknownAccount = await ask('Сколько доступно на валютном счёте?', id);
+    assert.match(unknownAccount.reply, /Какой именно счёт/u);
+    assert.doesNotMatch(unknownAccount.reply, /921\s300/u);
+    assert.match((await ask('Расходы на кофе за октябрь.', id)).reply, /как найти «кофе»/u);
+    assert.match((await ask('Расходы на логистику за прошлый квартал.', id)).reply, /указанный период/u);
+    assert.match((await ask('Найди операции свыше 50 000 BYN.', id)).reply, /диапазону суммы/u);
+    assert.match((await ask('Покажи расходы за октябрь, кроме аренды.', id)).reply, /указанное исключение/u);
+    assert.match((await ask('Сколько денег в USD?', id)).reply, /доступны в BYN/u);
+    assert.match((await ask('Какое из этих поступлений самое большое?', 'no-list')).reply, /о каком документе или операции/u);
+    const conditional = await ask('Оплати аренду, только если хватит на зарплату.', id);
+    assert.match(conditional.reply, /есть условие/u);
+    assert.equal(conditional.order, undefined);
+});
+
+test('one clarification flow fills account, period, category, filter, and forecast date', async () => {
+    const id = 'clarification-slots';
+    await ask('Сколько доступно на валютном счёте?', id);
+    assert.match((await ask('Резервный.', id)).reply, /Резервный счёт.*119\s500/u);
+    await ask('Расходы на логистику за прошлый квартал.', id);
+    assert.match((await ask('Октябрь.', id)).reply, /31 октября.*29\s500/u);
+    await ask('Расходы на кофе за октябрь.', id);
+    assert.match((await ask('Аренда.', id)).reply, /31 октября.*95\s000/u);
+    assert.match((await ask('Найди операцию.', id)).reply, /Что искать в выписке/u);
+    assert.match((await ask('RENT-10', id)).reply, /RENT-10.*|найдено/u);
+    await ask('Поступление уже прошло?', id);
+    assert.match((await ask('Прогноз.', id)).reply, /На какую дату/u);
+    assert.match((await ask('15 декабря.', id)).reply, /15 декабря/u);
+});
+
 test('explicit payment still requires confirmation and belongs to its conversation', async () => {
     const draft = await ask('Оплати налог', 'payment');
     assert.equal(draft.order.status, 'draft');
-    assert.match((await ask('да', 'other')).reply, /Подтверждать нечего/u);
+    assert.match((await ask('да', 'payment-other')).reply, /Подтверждать нечего/u);
     const same = await ask('да', 'payment');
     assert.equal(same.order.id, draft.order.id);
     assert.equal(same.order.status, 'draft');
@@ -170,6 +225,55 @@ test('AIAI.BY receives only the current text and cannot trigger a payment throug
     const answer = await ask(message, 'cloud');
     assert.match(answer.reply, /К оплате/u);
     assert.equal(answer.order, undefined);
+});
+
+test('an uncertain local summary is sent to AIAI.BY and replaced only by a specific read task', async (t) => {
+    const saved = { ...process.env };
+    process.env.FINPILOT_PRIVATE_DEMO = '0';
+    process.env.FINPILOT_ALLOW_CLOUD_AI = '1';
+    process.env.AIAI_API_KEY = 'test-key';
+    t.after(() => {
+        for (const key of ['FINPILOT_PRIVATE_DEMO', 'FINPILOT_ALLOW_CLOUD_AI', 'AIAI_API_KEY']) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+    });
+    const message = 'Поступление уже прошло?';
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        assert.equal(url, 'https://api.aiai.by/v1/chat/completions');
+        assert.deepEqual(JSON.parse(options.body).messages.slice(1), [{ role: 'user', content: message }]);
+        calls++;
+        const query = calls === 1 ? 'Покажи статус платежа' : 'Оплати налог';
+        return Response.json({ choices: [{ message: { content: JSON.stringify({ action: 'document_status', query }) } }] });
+    });
+    assert.match((await ask(message, 'uncertain')).reply, /Какой документ проверить/u);
+    const fallback = await ask(message, 'uncertain-other');
+    assert.match(fallback.reply, /Уточните, что проверить/u);
+    assert.equal(fallback.order, undefined);
+    assert.equal(calls, 2);
+});
+
+test('model-selected missing fields use the same local clarification and never execute model text', async (t) => {
+    const saved = { ...process.env };
+    process.env.FINPILOT_PRIVATE_DEMO = '0';
+    process.env.FINPILOT_ALLOW_CLOUD_AI = '1';
+    process.env.AIAI_API_KEY = 'test-key';
+    t.after(() => {
+        for (const key of ['FINPILOT_PRIVATE_DEMO', 'FINPILOT_ALLOW_CLOUD_AI', 'AIAI_API_KEY']) {
+            if (saved[key] === undefined) delete process.env[key];
+            else process.env[key] = saved[key];
+        }
+    });
+    t.mock.method(globalThis, 'fetch', async () => Response.json({
+        choices: [{ message: { content: JSON.stringify({ action: 'clarify_read', slot: 'date', query: 'Оплати налог' }) } }],
+    }));
+    const prompt = await ask('Прикинь, что нас ждёт.', 'model-clarification');
+    assert.match(prompt.reply, /На какую дату/u);
+    assert.equal(prompt.order, undefined);
+    const result = await ask('До 15 декабря.', 'model-clarification');
+    assert.match(result.reply, /15 декабря/u);
+    assert.equal(result.order, undefined);
 });
 
 test('weekly receivables, largest in the list and its delay stay linked', async () => {

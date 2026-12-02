@@ -5,7 +5,8 @@ import { describeQuery, hasClues, searchAgent, searchQuery } from './search-agen
 import { faults } from './faults.mjs';
 import { analyticsAgent } from './analytics-agent.mjs';
 import { chatProvider } from './chat-provider.mjs';
-import { continueFinance, financeAnswer, financeTopic, periodBounds, readFinanceIntent, resumeFinance } from './chat-finance.mjs';
+import { accountScopedActions, askReadClarification, continueFinance, fillReadClarification, financeAnswer, financeTopic, periodBounds,
+    readAccountScope, readClarification, readFinanceIntent, readSlots, resumeFinance, unresolvedQualifier } from './chat-finance.mjs';
 import { paymentAgent } from './payment-agent.mjs';
 import { forecastCommand, paymentCommand, splitCommands } from './chat-commands.mjs';
 import { normalizePurchaseAmounts, purchaseExample, purchaseFollowUp, purchaseScenario, updatePurchaseReserve } from './purchase-scenario.mjs';
@@ -40,6 +41,9 @@ function localIntent(message) {
     if (/^(?:нет|не надо|не нужно|отмена|отмени(?:те)?|стоп|не отправляй|передумал[а]?)[.!\s]*$/u.test(text)) return { action: 'no' };
     if (/журнал|аудит|\bлог/u.test(text)) return { action: 'audit' };
     if (/^(?:пожалуйста[, ]+)?повтори(?:те)?\s/u.test(text)) return { action: 'repeat' };
+    if (paymentCommand.test(text) && /(?:^|[\s,])(?:если|при условии|после того как|только после)\s/u.test(text)) {
+        return { action: 'conditional_payment' };
+    }
     const whatIf = /что\s*,?\s*если|(?:можно|могу|стоит)\s+ли\s+(?:купить|потратить|оплатить)|если\s+(?:куп|потрат|оплат)/u.test(text) ||
         (forecastCommand.test(text) && /куп|покупк|потрат|резерв/u.test(text));
     if (whatIf) {
@@ -84,7 +88,9 @@ function localIntent(message) {
     if (/кто\s+(?:нам\s+)?должен|дебитор|ожида[а-я]*\s+поступ|поступлени[а-я]*\s+ожида|ждем\s+(?:денег|оплат)/u.test(text)) {
         return { action: 'receivables' };
     }
-    if (/расход|поступ|итог|оборот|сводк|отчет\s+за\s+месяц/u.test(text)) return { action: 'summary' };
+    if (/расход|поступ|итог|оборот|сводк|отчет\s+за\s+месяц/u.test(text)) {
+        return { action: 'summary', weak: !/итог|оборот|сводк|отчет|^(?:покажи\s+)?(?:расходы|поступления)[?.!\s]*$/u.test(text) };
+    }
     if (/обязательств|счета|к оплате|что оплатить/u.test(text)) return { action: 'bills' };
     return null;
 }
@@ -92,16 +98,16 @@ function localIntent(message) {
 const modelReadActions = new Set(['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'recurring',
     'tax', 'aggregate', 'projection', 'search', 'document_status', 'all_balances', 'due_list', 'scheduled', 'forecast', 'what_if']);
 
-async function modelIntent(message, previous) {
+async function modelIntent(message, previous, { requireSpecific = false } = {}) {
     const config = chatProvider();
     if (!config) return null;
     const { name: provider, endpoint, model, key, responses } = config;
-    const instructions = 'Classify a Russian banking question. For a read-only request optionally rewrite it as a clear Russian banking question in query, retaining dates, document and account scope. If a previous question is supplied, use it only to resolve references in the current text. Use unknown with an empty query for payments, changes, mixed, ambiguous or unrelated prompts. Never turn a question into an instruction to pay.';
-    const actions = [...modelReadActions, 'unknown'];
+    const instructions = `Classify a Russian banking question. For a read-only request optionally rewrite it as a clear Russian banking question in query, retaining dates, document and account scope. If a previous question is supplied, use it only to resolve references in the current text. If one required detail is missing, use action clarify_read and set slot to ${Object.keys(readSlots).join(', ')}. In query give the intended read-only request with the details already supplied. For other actions set slot to null. Use unknown with an empty query for payments, changes, mixed or unrelated prompts. Never turn a question into an instruction to pay.`;
+    const actions = [...modelReadActions, 'clarify_read', 'unknown'];
     const body = !responses ? {
         model, stream: false,
         messages: [
-            { role: 'system', content: `${instructions} Return only a JSON object with fields action (one of ${actions.join(', ')}) and query (string). Use the nearest read action for tax, search and forecast questions.` },
+            { role: 'system', content: `${instructions} Return only JSON with fields action (one of ${actions.join(', ')}), query (string), and slot (string or null).` },
             ...(provider === 'Qwen' && previous && modelReadActions.has(previous.intent.action)
                 ? [{ role: 'user', content: `Предыдущий вопрос: ${previous.message}` }] : []),
             { role: 'user', content: message },
@@ -111,8 +117,9 @@ async function modelIntent(message, previous) {
         instructions: `${instructions} Respond using the supplied schema.`,
         input: message,
         text: { format: { type: 'json_schema', name: 'chat_intent', strict: true, schema: {
-            type: 'object', additionalProperties: false, required: ['action', 'query'],
-            properties: { action: { type: 'string', enum: actions }, query: { type: 'string' } },
+            type: 'object', additionalProperties: false, required: ['action', 'query', 'slot'],
+            properties: { action: { type: 'string', enum: actions }, query: { type: 'string' },
+                slot: { type: ['string', 'null'], enum: [null, ...Object.keys(readSlots)] } },
         } } },
     };
 
@@ -131,12 +138,22 @@ async function modelIntent(message, previous) {
             result.output?.flatMap((item) => item.content ?? []).find((item) => item.type === 'output_text')?.text;
         if (typeof output !== 'string') return null;
         const json = output.replace(/<think>[\s\S]*?<\/think>/giu, '').trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1');
-        const { action, query } = JSON.parse(json) ?? {};
+        const { action, query, slot } = JSON.parse(json) ?? {};
         if (!actions.includes(action) || action === 'unknown') return null;
+        if (action === 'clarify_read') {
+            if (typeof slot !== 'string' || !Object.hasOwn(readSlots, slot)) return null;
+            const parsed = typeof query === 'string' && query.length <= 800 ? localIntent(query) : null;
+            const base = modelReadActions.has(parsed?.action) ? { ...parsed, accountScope: readAccountScope(normalize(message)),
+                ...(parsed.action === 'search' ? { baseMessage: query } : {}) } : null;
+            return readClarification(slot === 'account' && !base ? 'goal' : slot, base);
+        }
         if (typeof query === 'string' && query.length <= 800) {
             const parsed = localIntent(query);
-            if (modelReadActions.has(parsed?.action)) return parsed.action === 'search' ? { ...parsed, baseMessage: query } : parsed;
+            if (modelReadActions.has(parsed?.action) && (!requireSpecific || !parsed.weak && parsed.action !== 'summary')) {
+                return parsed.action === 'search' ? { ...parsed, baseMessage: query } : parsed;
+            }
         }
+        if (requireSpecific) return null;
         return ['balance', 'free', 'history', 'receivables', 'summary', 'bills', 'recurring', 'search', 'forecast'].includes(action) ? { action } : null;
     } catch {
         console.warn(`[${provider}] Не удалось получить или разобрать ответ классификатора.`);
@@ -227,11 +244,18 @@ function createTrace(question, intent, accountId, audit, api) {
 }
 
 // Collects what the agents need about one account, endpoint by endpoint.
-function loadAccount(api, accountId, trace) {
+function loadAccount(api, accountId, trace, accountScope) {
     const items = (path, label, noun) => trace.call('GET', path, label, (result) => `${noun} ${result.count}`).items;
     const company = trace.call('GET', '/profile', 'профиль клиента', (result) => `дата банка ${result.business_date}`);
     const accounts = items('/accounts', 'счета и остатки', 'счетов');
     if (!accounts.some(({ id }) => id === accountId)) throw new BankError('Счёт не найден.', 404);
+    if (accountScope) {
+        const matches = accounts.filter(({ name }) => normalize(name).startsWith(accountScope));
+        if (matches.length !== 1) throw new BankError(matches.length
+            ? `Подходит несколько счетов: ${matches.map(({ name }) => name).join(', ')}. Выберите нужный счёт в приложении.`
+            : `Счёт с названием «${accountScope === 'резервн' ? 'Резервный' : 'Основной'}» не найден.`);
+        accountId = matches[0].id;
+    }
     const base = `/accounts/${accountId}`;
     return {
         company, accounts, accountId,
@@ -407,9 +431,7 @@ function search(data, message, trace, activePlan, intent) {
     }
     if (!hasClues(query)) {
         trace.reason = 'в запросе нет ни контрагента, ни даты, ни суммы, ни номера документа, поэтому я не знаю, что именно искать.';
-        trace.pending = { kind: 'search' };
-        return { reply: 'Уточните, что искать: контрагента («Демо Снабжение»), категорию («аренда»), период («за октябрь»), дату («5 ноября»), ' +
-            'сумму («95 000 BYN») или номер документа («RENT-10»).' };
+        return askReadClarification(trace, readClarification('filter', { ...intent, baseMessage: intent.baseMessage ?? message }));
     }
     const everything = findTransactions(trace, data, query);
     // The plan sets how far back the assistant looks.
@@ -425,7 +447,7 @@ function search(data, message, trace, activePlan, intent) {
             + `${deeper.search_days === null ? ' (вся история)' : ` (${deeper.search_days} дней)`}.`, card: { choices: [toPlans(deeper)] } };
     }
     // "Последний платёж" with nothing else means a payment to someone, not the bank's own fee.
-    const bare = !query.counterparties.length && !query.category && !query.day && !query.amountMinor && !query.documentRef;
+    const bare = query.latestOnly && !query.counterparties.length && !query.category && !query.day && !query.from && !query.month && !query.amountMinor && !query.documentRef;
     const toSomeone = bare ? statement.filter(({ counterparty_id }) => counterparty_id) : statement;
     if (toSomeone.length < statement.length && toSomeone.length) trace.step('Комиссии банка пропустил: в запросе платёж контрагенту.');
     const found = toSomeone.length ? toSomeone : statement;
@@ -514,6 +536,10 @@ function repeat(api, data, message, trace, audit) {
 }
 
 const clarifications = {
+    conditional_payment: () => ({
+        reply: 'В запросе есть условие для оплаты. Могу сначала проверить его по данным банка. Скажите, что проверить.',
+        reason: 'условие из запроса нельзя применять к обычному черновику платежа.',
+    }),
     clarify_payment: (intent) => ({
         reply: intent.amountMinor
             ? `Кому перевести ${formatMoney(intent.amountMinor)}? Укажите получателя из справочника, например «Переведи ${formatMoney(intent.amountMinor)} Демо Оборудование», или номер счёта к оплате.`
@@ -551,13 +577,13 @@ function answerYesNo(api, accountId, action, trace, audit, state) {
         trace.conclusion = 'незаконченный запрос отменён, ничего не выполнялось.';
         return { reply: 'Хорошо, отменил. Ничего не выполнял.' };
     }
+    if (action === 'yes' && pending) return { reply: `Мне всё ещё не хватает данных. ${pending.ask}` };
     const orderId = state.draft;
     if (Array.isArray(orderId)) return { reply: 'В запросе несколько черновиков. Выберите карточку нужного платежа для подтверждения или отмены.' };
     const data = orderId ? loadAccount(api, accountId, trace) : null;
     const order = data?.orders.find(({ id }) => id === orderId);
     if (!order || order.status !== 'draft') {
         trace.reason = 'нет черновика, который ждёт подтверждения, поэтому подтверждать или отменять нечего.';
-        if (action === 'yes' && pending) return { reply: `Мне всё ещё не хватает данных. ${pending.ask}` };
         return { reply: action === 'yes' ? 'Подтверждать нечего: нет подготовленного черновика. Например, напишите «Оплати RENT-11».'
             : 'Отменять нечего: нет подготовленного черновика.' };
     }
@@ -582,11 +608,11 @@ function answerYesNo(api, accountId, action, trace, audit, state) {
 
 // Joins a short answer to the question the agent asked before, e.g. "5000 BYN" after "Укажите сумму".
 function continuation(pending, message) {
+    if (pending.kind === 'read') return fillReadClarification(pending, normalize(message));
     if (pending.kind === 'what_if') {
         const full = purchaseFollowUp(pending.purchase, normalize(message));
         return full ? localIntent(full) : null;
     }
-    if (pending.kind === 'search') return localIntent(`найди ${message}`);
     const intent = localIntent(`переведи ${pending.target ?? ''} ${message}`.replace(/\s+/g, ' '));
     if (intent && ['payment', 'clarify_payment'].includes(intent.action) && intent.amountMinor == null && pending.amountMinor) {
         return { ...intent, amountMinor: pending.amountMinor };
@@ -596,6 +622,10 @@ function continuation(pending, message) {
 
 async function respond(api, accountId, message, intent, trace, audit, options) {
     const action = intent?.action;
+    if (action === 'clarify_read') return askReadClarification(trace, intent);
+    if (action === 'document_status' && !intent.ref) {
+        return askReadClarification(trace, readClarification('document', intent));
+    }
     if (clarifications[action]) {
         const { reply, reason } = clarifications[action](intent);
         trace.reason = reason;
@@ -611,12 +641,12 @@ async function respond(api, accountId, message, intent, trace, audit, options) {
         trace.reason = 'запрос не похож ни на одну операцию, которую я умею выполнять, поэтому я показал список возможностей.';
         return { reply: 'Могу показать баланс, найти операцию в выписке, проверить, хватит ли денег, смоделировать покупку и подготовить платёж. Например: «Оплати RENT-11».', card: menu };
     }
-    const data = loadAccount(api, accountId, trace);
+    const data = loadAccount(api, accountId, trace, accountScopedActions.has(action) && !intent.all && action !== 'all_balances' ? intent.accountScope : null);
     const { plan, decorate } = options;
     if (['tax', 'document_status', 'all_balances', 'due_list', 'projection', 'aggregate', 'scheduled', 'receipt_reference'].includes(action)) {
         const planned = ['projection', 'scheduled'].includes(action) ? decorate?.(data) : undefined;
         const result = financeAnswer(data, intent, trace, { plan, planned,
-            accounts: () => data.accounts.map(({ id }) => id === accountId ? data : loadAccount(api, id, trace)) });
+            accounts: () => data.accounts.map(({ id }) => id === data.accountId ? data : loadAccount(api, id, trace)) });
         trace.conclusion = result.reply.split('\n')[0];
         return result;
     }
@@ -626,8 +656,12 @@ async function respond(api, accountId, message, intent, trace, audit, options) {
     };
     switch (action) {
         case 'balance': {
-            const account = data.accounts.find(({ id }) => id === accountId);
+            const account = data.accounts.find(({ id }) => id === data.accountId);
             trace.facts.push(`Учтённый остаток ${formatMoney(account.booked_balance_minor)}, удержано ${formatMoney(account.held_minor)}, доступно ${formatMoney(account.available_balance_minor)}.`);
+            if (intent.focus === 'held') {
+                const reply = `По счёту «${account.name}» банк удерживает ${formatMoney(account.held_minor)}.`;
+                return simple(reply, { ...financeCards.balance(data), lead: reply });
+            }
             return simple(financeAgent.balance(data), financeCards.balance(data));
         }
         case 'free': {
@@ -711,10 +745,12 @@ async function answerCommand(api, accountId, message, audit, options, batch) {
     const pending = batch ? null : state.pending;
     let question = message;
     let joined = null;
-    if (!intent && pending) {
+    let continued = Boolean(options.resumedIntent);
+    if (pending && (!intent || pending.kind === 'read' && pending.slot !== 'filter' && accountScopedActions.has(intent.action))) {
         joined = continuation(pending, message);
         if (joined) {
             intent = joined;
+            continued = true;
             question = `${pending.question} → ${message}`;
         }
     }
@@ -733,16 +769,36 @@ async function answerCommand(api, accountId, message, audit, options, batch) {
             if (full) intent = { ...localIntent(full), timing: purchase.timing };
         }
     }
-    if (!batch && !options.resumedIntent && !paymentCommand.test(text) && !['yes', 'no'].includes(intent?.action)) {
+    if (!batch && !joined && !options.resumedIntent && !paymentCommand.test(text) && !['yes', 'no'].includes(intent?.action)) {
         const previous = state.previous;
         if (previous?.clarification === 'delay' && (!intent || /^(?:все поступления|все клиенты)[?.!\s]*$/u.test(text))
             && (/^[a-z][a-z\d-]+(?:[?.!\s]*)$/iu.test(text) || /^все (?:поступления|клиенты)/u.test(text))) {
             intent = { ...previous.intent, delayText: `${previous.intent.delayText} ${text}` };
+            continued = true;
         } else {
-            intent = continueFinance(previous, text) ?? intent;
+            const refinement = continueFinance(previous, text);
+            if (refinement) {
+                intent = refinement;
+                continued = true;
+            }
         }
     }
-    if (!batch) intent ??= await modelIntent(message, state.previous);
+    if (!batch && !intent) intent = await modelIntent(message, state.previous);
+    else if (!continued && intent?.weak) {
+        const interpreted = await modelIntent(message, state.previous, { requireSpecific: true });
+        if (interpreted) {
+            intent = interpreted;
+        } else {
+            intent = unresolvedQualifier(text, intent, false) ?? readClarification('goal');
+        }
+    }
+    if (accountScopedActions.has(intent?.action) && !intent.accountScope && !intent.all && intent.action !== 'all_balances') {
+        const accountScope = readAccountScope(text);
+        if (accountScope) intent = { ...intent, accountScope };
+    }
+    intent = unresolvedQualifier(text, intent, continued) ?? intent;
+    if (!intent && pending?.kind === 'read') intent = readClarification(pending.slot, pending.base, pending.ask);
+    if (!intent && /покаж|провер|посчитай|како[йея]|сколько|статус|платеж|счет|дат[ау]/u.test(text)) intent = readClarification('goal');
     const trace = createTrace(question, intent, accountId, audit, api);
     if (batch) trace.deferPayments = true;
     if (joined) trace.step(`Понял «${message}» как ответ на мой вопрос к запросу «${pending.question}» и объединил их.`);
