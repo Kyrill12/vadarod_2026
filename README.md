@@ -102,7 +102,7 @@ Telegram — внешний сервис, поэтому в карточки н�
    ```bash
    FINPILOT_TELEGRAM_TOKEN=ТОКЕН_ОТ_BOTFATHER
    FINPILOT_LLM_URL=http://127.0.0.1:11434
-   FINPILOT_STT_URL=http://127.0.0.1:8765
+   FINPILOT_STT_URL=http://127.0.0.1:8000
    ```
    и запускайте сервер командой `node --env-file=.env src/server.mjs`.
 3. В приложении на главном экране в карточке «Telegram» нажмите «Подключить». Откроется Telegram, нажмите «Запустить»: чат привязан.
